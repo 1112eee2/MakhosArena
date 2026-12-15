@@ -4,17 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "makhos-arena"
-version = "1.0.0"
+version = "0.2.0"
 description = "MakhosArena — Upgraded HiDPI Desktop GUI, Engine Manager, PGN/PDN Database & Concurrent Tournament/SPRT Studio for Thai Makhos (หมากฮอสไทย)"
 readme = "README.md"
 license = "GPL-3.0-only"
 requires-python = ">=3.11"
 authors = [{ name = "1112eee2" }]
 keywords = ["thai-checkers", "makhos", "draughts", "gui", "uci", "tci", "sprt", "tournament"]
-dependencies = ["aiohttp>=3.9"]
+dependencies = ["aiohttp>=3.9", "PySide6-Essentials>=6.8"]
 
 [project.optional-dependencies]
-desktop = ["pywebview>=5.0"]
 dev = ["pytest>=8"]
 
 [project.scripts]

@@ -191,11 +191,29 @@ class GlobalOverrides:
         )
 
 
+VALID_THEMES = ("arena_warm", "arena_blue", "obsidian", "dark", "light")
+
+
+def default_preferred_levels() -> list[dict[str, Any]]:
+    """Default 8 preferred time-control levels for Arena's Levels menu."""
+    return [
+        {"name": "1. Fixed 300ms / move", "mode": "movetime", "movetime_ms": 300},
+        {"name": "2. Fixed 1.0s / move", "mode": "movetime", "movetime_ms": 1000},
+        {"name": "3. Fixed 3.0s / move", "mode": "movetime", "movetime_ms": 3000},
+        {"name": "4. Blitz 1 min + 1s", "mode": "fischer", "btime_ms": 60_000, "wtime_ms": 60_000, "binc_ms": 1000, "winc_ms": 1000},
+        {"name": "5. Blitz 3 min + 2s", "mode": "fischer", "btime_ms": 180_000, "wtime_ms": 180_000, "binc_ms": 2000, "winc_ms": 2000},
+        {"name": "6. Rapid 5 min + 3s", "mode": "fischer", "btime_ms": 300_000, "wtime_ms": 300_000, "binc_ms": 3000, "winc_ms": 3000},
+        {"name": "7. Fixed Depth 10", "mode": "depth", "depth": 10},
+        {"name": "8. Infinite Analysis", "mode": "infinite"},
+    ]
+
+
 @dataclass
 class ArenaSettings:
-    """User-facing UI, audio, rules, and global engine settings."""
+    """User-facing UI, Arena layout, audio, rules, and global engine settings."""
 
-    theme: str = "dark"
+    # Core appearance & language (Arena 3.5.1 themes + legacy dark/light aliases)
+    theme: str = "arena_warm"
     board_theme: str = "wood"
     language: str = "th"
     sound_enabled: bool = True
@@ -207,6 +225,43 @@ class ArenaSettings:
     move_overhead_ms: int = 30
     global_overrides: GlobalOverrides = field(default_factory=GlobalOverrides)
 
+    # Arena 3.5.1 workspace layout & docking geometry
+    board_side: str = "left"            # "left" | "right"
+    clocks_position: str = "top"        # "top" | "bottom"
+    analysis_position: str = "bottom"   # "bottom" | "top"
+    analysis_columns: int = 1           # 1 | 2
+    toolbar_position: str = "top"       # "top" | "left"
+
+    # Arena 3.5.1 panel visibility toggles
+    show_toolbar: bool = True
+    show_clocks: bool = True
+    show_movelist: bool = True
+    show_player_bars: bool = False
+    show_board_nav: bool = False
+    show_movelist_nav: bool = True
+    show_analysis: bool = True
+    show_eval_graph: bool = True
+    show_material: bool = True
+    show_opening_fen: bool = True
+    show_kbd_input: bool = True
+
+    # Move list, board overlays & behavior toggles
+    fixed_movelist_format: bool = True
+    show_evals_in_movelist: bool = True
+    show_comments_in_movelist: bool = True
+    show_attacked_pieces: bool = False
+    autoflag: bool = True
+    clock_paused: bool = False
+    ponder_enabled: bool = False
+    opening_fen_mode: str = "both"          # "opening" | "fen" | "auto" | "both"
+    default_add_move_action: str = "overwrite"  # "ask" | "variation" | "overwrite"
+
+    # Preferred levels, persisted window/splitter geometry & MRU files
+    preferred_levels: list[dict[str, Any]] = field(default_factory=default_preferred_levels)
+    window_geometry_b64: str = ""
+    splitter_states: dict[str, str] = field(default_factory=dict)
+    recent_files: list[str] = field(default_factory=list)
+
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["global_overrides"] = self.global_overrides.to_dict()
@@ -216,9 +271,9 @@ class ArenaSettings:
     def from_dict(cls, data: dict[str, Any] | None) -> "ArenaSettings":
         if not data:
             return cls()
-        theme = str(data.get("theme", "dark")).lower()
-        if theme not in ("dark", "light"):
-            theme = "dark"
+        theme = str(data.get("theme", "arena_warm")).lower()
+        if theme not in VALID_THEMES:
+            theme = "arena_warm"
         board_theme = str(data.get("board_theme", "wood")).lower()
         if board_theme not in ("wood", "slate", "emerald"):
             board_theme = "wood"
@@ -228,6 +283,48 @@ class ArenaSettings:
         rules_profile = str(data.get("default_rules_profile", "project")).lower()
         if rules_profile not in ("project", "invincible2", "tca2025"):
             rules_profile = "project"
+
+        board_side = str(data.get("board_side", "left")).lower()
+        if board_side not in ("left", "right"):
+            board_side = "left"
+        clocks_position = str(data.get("clocks_position", "top")).lower()
+        if clocks_position not in ("top", "bottom"):
+            clocks_position = "top"
+        analysis_position = str(data.get("analysis_position", "bottom")).lower()
+        if analysis_position not in ("bottom", "top"):
+            analysis_position = "bottom"
+        try:
+            analysis_columns = 2 if int(data.get("analysis_columns", 1)) == 2 else 1
+        except (TypeError, ValueError):
+            analysis_columns = 1
+        toolbar_position = str(data.get("toolbar_position", "top")).lower()
+        if toolbar_position not in ("top", "left"):
+            toolbar_position = "top"
+        opening_fen_mode = str(data.get("opening_fen_mode", "both")).lower()
+        if opening_fen_mode not in ("opening", "fen", "auto", "both"):
+            opening_fen_mode = "both"
+        default_add_move_action = str(data.get("default_add_move_action", "overwrite")).lower()
+        if default_add_move_action not in ("ask", "variation", "overwrite"):
+            default_add_move_action = "overwrite"
+
+        raw_levels = data.get("preferred_levels")
+        if isinstance(raw_levels, list) and len(raw_levels) > 0:
+            levels = [dict(x) for x in raw_levels[:8] if isinstance(x, dict)]
+            defaults = default_preferred_levels()
+            while len(levels) < 8:
+                levels.append(defaults[len(levels)])
+        else:
+            levels = default_preferred_levels()
+
+        raw_splitters = data.get("splitter_states")
+        splitters = (
+            {str(k): str(v) for k, v in raw_splitters.items()}
+            if isinstance(raw_splitters, dict)
+            else {}
+        )
+        raw_recent = data.get("recent_files")
+        recent = [str(p) for p in raw_recent[:16] if str(p).strip()] if isinstance(raw_recent, list) else []
+
         return cls(
             theme=theme,
             board_theme=board_theme,
@@ -240,6 +337,35 @@ class ArenaSettings:
             default_movetime_ms=max(10, int(data.get("default_movetime_ms", 300))),
             move_overhead_ms=max(0, int(data.get("move_overhead_ms", 30))),
             global_overrides=GlobalOverrides.from_dict(data.get("global_overrides")),
+            board_side=board_side,
+            clocks_position=clocks_position,
+            analysis_position=analysis_position,
+            analysis_columns=analysis_columns,
+            toolbar_position=toolbar_position,
+            show_toolbar=bool(data.get("show_toolbar", True)),
+            show_clocks=bool(data.get("show_clocks", True)),
+            show_movelist=bool(data.get("show_movelist", True)),
+            show_player_bars=bool(data.get("show_player_bars", False)),
+            show_board_nav=bool(data.get("show_board_nav", False)),
+            show_movelist_nav=bool(data.get("show_movelist_nav", True)),
+            show_analysis=bool(data.get("show_analysis", True)),
+            show_eval_graph=bool(data.get("show_eval_graph", True)),
+            show_material=bool(data.get("show_material", True)),
+            show_opening_fen=bool(data.get("show_opening_fen", True)),
+            show_kbd_input=bool(data.get("show_kbd_input", True)),
+            fixed_movelist_format=bool(data.get("fixed_movelist_format", True)),
+            show_evals_in_movelist=bool(data.get("show_evals_in_movelist", True)),
+            show_comments_in_movelist=bool(data.get("show_comments_in_movelist", True)),
+            show_attacked_pieces=bool(data.get("show_attacked_pieces", False)),
+            autoflag=bool(data.get("autoflag", True)),
+            clock_paused=bool(data.get("clock_paused", False)),
+            ponder_enabled=bool(data.get("ponder_enabled", False)),
+            opening_fen_mode=opening_fen_mode,
+            default_add_move_action=default_add_move_action,
+            preferred_levels=levels,
+            window_geometry_b64=str(data.get("window_geometry_b64", "") or ""),
+            splitter_states=splitters,
+            recent_files=recent,
         )
 
 

@@ -1,47 +1,65 @@
 # MakhosArena
 
-**MakhosArena** is a modern, HiDPI, offline-capable desktop GUI, Engine Manager, PDN/PGN Database, and Concurrent Tournament / Gauntlet / SPRT Studio built specifically for **Thai Makhos (หมากฮอสไทย)**.
+**MakhosArena v0.2.0** is a true **native Qt6 (`PySide6`)** desktop GUI, Universal Engine Manager, PDN/PGN Database, and Concurrent Tournament / Gauntlet / SPRT Studio built specifically for **Thai Makhos (หมากฮอสไทย)** — modeled authentically after classic **Arena Chess GUI 3.5.1**.
 
-Inspired by classic **Arena Chess GUI 3.5.1** and engineered to surpass its 32-bit limitations, MakhosArena runs natively on Python 3.11+ (`aiohttp`) and a zero-dependency ES2022 desktop shell with **100% authoritative Thai Makhos rules** (`perft(1..8) = 14,533,014`, mandatory multi-captures, immediate capture removal, flying king-halt, end-of-turn promotion, and `project` / `invincible2` / `tca2025` rulesets).
+No browser wrapper, no Edge/Chrome `--app` shell, and **zero browser right-click menus**: every menu bar, splitter, LCD clock, board canvas, engine analysis dock, dialog, and right-click popup is a native Windows desktop Qt6 widget talking directly in-process to MakhosArena's authoritative Thai Makhos engine (`perft(1..8) = 14,533,014`, mandatory multi-captures, immediate capture removal, flying king-halt, end-of-turn promotion, and `project` / `invincible2` / `tca2025` rulesets).
 
-## Key Features
+## Key Features (v0.2.0 Native Qt6 Workstation)
 
-- **5 Integrated Workspaces (TH / EN Bilingual + Dark / Light Themes + `Ctrl+K` Command Palette):**
-  1. **Play & Analyze:** 4-quadrant upgraded Arena layout — crisp SVG 8×8 Thai Makhos board (1–32 numbering, Wood/Slate/Emerald themes, click & drag, multi-capture step arrows & diamond-branch chooser, PV arrows, Web Audio wood/capture/king sounds), vertical live eval bar, dual digital clocks, clickable Moves & Comments tab, interactive SVG Eval/Time chart, Legal Moves & FEN inspector, live Raw Protocol Debug Console, and bottom **Dual-Engine Live Analysis Dock**.
-  2. **Tournament / Gauntlet / SPRT:** Visual wizard for Match, Gauntlet, Round-Robin, and Generalized Pentanomial SPRT (`H0/H1`, live LLR auto-stop), multi-worker concurrency, color-swapped balanced opening suites, Global Engine Override toggle, live crosstable + Pentanomial `[LL, DL, DD/WL, WD, WW]` + Elo ± 95% CI, crash/timeout isolation, and 1-click `.pgn` / `.html` / `.md` / `.csv` export.
-  3. **PGN / PDN Database:** Load single or 200+ game `.pgn` / `.pdn` files (drag-and-drop, file picker, or paste), instant search/filter by player/event/result, aggregate head-to-head scoreboard, 1-click open in Play & Analyze, and 1-click Batch Auto-Annotate with blunder (`!!`/`!`/`?!`/`?`/`??`) & ACPL game review.
-  4. **Universal Engine Manager:** Supports **Makhos-UCI** (Freed V2 and any future Thai Makhos UCI engine), native **TCI v1** (`MakHosFish`), and **Python Adapter Plugins** (`Limakhos`, `makhos-thai-next-move`, `CU_Makhos AlphaZero`). Includes 1-click local auto-discovery, automatic rules verification, per-engine option editor, Global Tournament Overrides, and built-in **SpeedTest (`FreedMark`)**.
-  5. **Board Editor & Settings:** Interactive piece placement, side-to-move/clock editor, FEN import/export, direct "Play / Analyze this position", plus Theme / Sound / Language / Shortcut preferences backed by crash-safe atomic JSON (`data/engines.json`, `data/settings.json`).
+- **Authentic Arena 3.5.1 Desktop Architecture (Zero Browser Shell):**
+  - Native OS menu bar with all Arena top-level menus (`File`, `PDN/PGN`, `EPD`, `Game`, `Position`, `Levels`, `Engines`, `Book`, `Options`, `Extras`, `Help`), customizable `27px` toolbar, `20px` 5-panel status bar, and draggable persisted splitters (Board Left/Right, Clocks Top/Bottom, Analysis Top/Bottom, 1- or 2-column analysis, Toolbar Top/Left).
+  - **100% Native Right-Click Context Menus** on every pane: Board (`BrettPopupMenu`), Clocks (`UhrenPopupMenu`), Move List (`ZuglistePopupMenu`), Permanent Eval Graph (`StatistiPopupMenu`), Opening/FEN strip (`EroeffPopupMenu`), Engine Output boxes (`EnginePopupMenu`), Temp scratchpad (`AblagePopupMenu`), Toolbar (`ToolbarPopupMenu`), and Status Bar (`ModusPopupMenu`), plus Arena right-click power actions on navigation buttons (`±10` / `±5` moves, Stop, Demo).
+  - **3 Built-in Desktop Themes + Bilingual TH / EN (Instant Switch):**
+    - `Arena Classic Warm` (BirchTauari `#FDE7BE` workspace, warm wood board, crisp black LCD clocks with bright lime digits)
+    - `Arena Classic Blue` (`#C6D7E3` workspace, classic tournament slate board)
+    - `Obsidian Dark Studio` (`#181A1F` dark workstation, walnut wood board, burnished-brass accents)
+- **HiDPI `QPainter` Board, Dual LCD Clocks & Live Analysis Dock:**
+  - Click-to-move & drag-and-drop, 1–32 dark-square coordinates, sliding piece animation, mandatory capture & diamond-branch multi-capture chooser, translucent Multi-Engine PV arrows (Engine 1–8 Arena color palette), attacked/defended overlay, permanent clickable Eval Graph, material strip, and direct keyboard move input.
+  - Up to **4 concurrent engine slots** (`UCI`, native `TCI v1`, and Python `GauntletAdapter` plugins) with Multi-PV, Lock to Position, Pause, Clear Hash, and Variation Board (`Ctrl+F12`).
+- **12 Native Arena Dialogs:**
+  - Engine Management (`F11`) + Dynamic UCI/TCI Options (`Ctrl+1..4`) + Auto-Discover + Rule Verification + FreedMark SpeedTest
+  - Concurrent Tournament / Gauntlet / Round-Robin / Paired-SPRT (`F9`) with JSONL crash-resume & `.pgn` / `.html` / `.md` / `.csv` exports
+  - Levels / Time Control (`Ctrl+L`, 8 Preferred Levels + Infinite `Ctrl+U`)
+  - Board Editor / Set-up Position (`Ctrl+B`), PDN/PGN Database Browser (`Ctrl+P`), Auto-Annotator (`Shift+Ctrl+A`), Protocol Debug Console (`F4`), Appearance (`F7`), Game Data (`F8`), Variation Board (`Ctrl+F12`), and About (`Shift+F1`).
+
+## Core Keyboard Shortcuts
+
+| Shortcut | Action | Shortcut | Action |
+|---|---|---|---|
+| `Ctrl+N` | New Game | `F11` | Engine Management |
+| `F3` / `F2` | Open / Save PDN | `Ctrl+1..4` | Configure Engine Slot 1..4 |
+| `Ctrl+P` | PDN/PGN Database | `F9` | Tournament / Gauntlet / SPRT |
+| `Ctrl+B` | Set-up Position (Editor) | `F4` | Engine Debug Console |
+| `Ctrl+L` / `Ctrl+U` | Levels / Infinite | `Shift+Ctrl+A` | Auto-Annotate Game |
+| `Ctrl+Z` / `Ctrl+D` | Move Now / Demo | `F7` / `F8` | Appearance / Game Data |
+| `F12` / `Ctrl+F12` | Flip Board / Variation Board | `F5` / `F6` | Copy PDN / Paste FEN |
+| `Ctrl+0` | Boss Key (Minimize) | `←` / `→` / `Home` / `End` | Step / Jump Ply |
 
 ## Quick Start
 
 ### Portable Windows Executable (Zero Python Required)
 
-Download `MakhosArena-v0.1.0-win-x64.zip` from **Releases**, extract anywhere, and double-click **`MakhosArena.exe`** (launches directly with zero terminal window and stores portable `data/` alongside the executable).
+Download `MakhosArena-v0.2.0-win-x64.zip`, extract anywhere, and double-click **`MakhosArena.exe`** (launches directly as a native Windows GUI app with zero terminal window and portable `data/` alongside the `.exe`).
 
 ### Run from Source
 
 ```powershell
-# Launch as standalone desktop app (WebView2 via pywebview, or Edge/Chrome --app)
+# Install dependencies (Python 3.11+)
+pip install PySide6-Essentials aiohttp
+
+# Launch native Qt6 desktop workstation
 .\run_arena.ps1
-
-# Or via Python CLI
-python -B -m makhos_arena                # Desktop window
-python -B -m makhos_arena --browser      # Open in default browser
-python -B -m makhos_arena --no-window --port 8765
+# Or:
+python -B -m makhos_arena                # Native Qt6 desktop window
+python -B -m makhos_arena --browser      # Optional web UI in browser
+python -B -m makhos_arena --headless --port 8765
 ```
 
-### Build Portable Windows EXE
+### Build Portable Windows EXE & Run Tests
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\tools\build_release.ps1 -Version 0.1.0
-```
-
-## Running Tests
-
-```powershell
-python -B -m unittest discover -s tests -v
-node --check ui/i18n.js ui/board.js ui/charts.js ui/app.js
+python -B -m pytest -v
+powershell -ExecutionPolicy Bypass -File .\tools\build_release.ps1 -Version 0.2.0
 ```
 
 ## License

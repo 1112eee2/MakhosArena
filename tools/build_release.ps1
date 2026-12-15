@@ -3,7 +3,7 @@
     Build MakhosArena standalone Windows GUI executable and portable ZIP release.
 #>
 param(
-    [string]$Version = "0.1.0",
+    [string]$Version = "0.2.0",
     [switch]$SkipTests
 )
 

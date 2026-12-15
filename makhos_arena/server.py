@@ -51,6 +51,14 @@ from .pdn import (
     summarize_pdn_match,
 )
 from .presets import discover_local_pgn_files
+from .session import (
+    LiveGameSession,
+    format_score_text as _format_score_text,
+    move_to_dict as _move_to_dict,
+    snapshot_dict as _snapshot_dict,
+    turn_int as _turn_int,
+    turn_str as _turn_str,
+)
 from .tournament import (
     AdjudicationConfig,
     SprtConfig,
@@ -60,59 +68,6 @@ from .tournament import (
 )
 
 UI_DIR = (BUNDLE_ROOT / "ui") if (BUNDLE_ROOT / "ui").is_dir() else (APP_ROOT / "ui")
-
-
-def _turn_str(turn: int) -> str:
-    return "black" if turn == BLACK else "red"
-
-
-def _turn_int(turn: str | int) -> int:
-    if isinstance(turn, int):
-        return BLACK if turn == BLACK else RED
-    t = str(turn).strip().lower()
-    if t in ("black", "b", "2", "first"):
-        return BLACK
-    return RED
-
-
-def _move_to_dict(mv: Move) -> dict[str, Any]:
-    return {
-        "notation": mv.notation,
-        "start": mv.start,
-        "end": mv.end,
-        "path": list(mv.path),
-        "captures": list(mv.captures),
-        "promotes": mv.promotes,
-        "is_capture": mv.is_capture,
-    }
-
-
-def _snapshot_dict(st: State, last_move: Move | None = None) -> dict[str, Any]:
-    return {
-        "board": list(st.board),
-        "turn": _turn_str(st.turn),
-        "fen": format_position(st),
-        "reversible_plies": st.reversible_plies,
-        "ply": st.ply,
-        "legal_moves": [_move_to_dict(m) for m in legal_moves(st)],
-        "last_move": _move_to_dict(last_move) if last_move else None,
-    }
-
-
-def _format_score_text(info: EngineInfo) -> tuple[int | None, str]:
-    """Return `(side_to_move_cp, human_text)` from an EngineInfo."""
-    if info.score_mate is not None:
-        m = int(info.score_mate)
-        cp = 10000 if m > 0 else -10000
-        return cp, f"M{m}" if m > 0 else f"-M{abs(m)}"
-    if info.score_tb is not None:
-        tb = int(info.score_tb)
-        cp = 9000 if tb > 0 else (-9000 if tb < 0 else 0)
-        return cp, f"TB{tb:+d}"
-    if info.score_cp is not None:
-        cp = int(info.score_cp)
-        return cp, f"{cp / 100.0:+.2f}"
-    return None, "0.00"
 
 
 def _engine_config_for_ui(cfg: EngineConfig) -> dict[str, Any]:
@@ -173,172 +128,6 @@ def _normalize_tournament_payload(raw: dict[str, Any]) -> dict[str, Any]:
         "meta": meta,
         "summary": summary,
     }
-
-
-class LiveGameSession:
-    """In-memory active game state for the Play & Analyze workspace."""
-
-    def __init__(self) -> None:
-        self.lock = threading.RLock()
-        self.reset()
-
-    def reset(
-        self,
-        *,
-        rules_profile: str = "project",
-        start_state: State | None = None,
-        black_name: str = "Human",
-        white_name: str = "Human",
-        tags: dict[str, str] | None = None,
-    ) -> None:
-        with self.lock:
-            self.rules_profile = rules_profile
-            self.rules = rules_for_profile(rules_profile)
-            st = start_state if start_state is not None else initial_state(BLACK, self.rules)
-            self.start_state = st
-            self.states: list[State] = [st]
-            self.moves: list[Move] = []
-            self.move_meta: list[dict[str, Any]] = []
-            self.repetition_counts: Counter[tuple[Any, ...]] = Counter([st.position_key])
-            self.forced_result: str | None = None
-            self.forced_reason: str = ""
-            self.black_name = black_name
-            self.white_name = white_name
-            self.tags: dict[str, str] = dict(tags or {})
-
-    @property
-    def current(self) -> State:
-        return self.states[-1]
-
-    def apply(
-        self,
-        mv: Move,
-        *,
-        eval_cp: int | None = None,
-        time_ms: int | None = None,
-        comment: str = "",
-        nag: str = "",
-    ) -> State:
-        with self.lock:
-            if self.forced_result is not None:
-                raise ValueError("Game is already finished")
-            cur = self.current
-            nxt = apply_move(cur, mv, validate=True)
-            self.moves.append(mv)
-            self.move_meta.append(
-                {
-                    "ply": len(self.moves),
-                    "player": _turn_str(cur.turn),
-                    "notation": mv.notation,
-                    "path": list(mv.path),
-                    "captures": list(mv.captures),
-                    "promotes": mv.promotes,
-                    "is_capture": mv.is_capture,
-                    "eval_cp": eval_cp,
-                    "time_ms": time_ms,
-                    "comment": comment,
-                    "nag": nag,
-                }
-            )
-            self.states.append(nxt)
-            self.repetition_counts[nxt.position_key] += 1
-            return nxt
-
-    def undo(self, steps: int = 1) -> None:
-        with self.lock:
-            self.forced_result = None
-            self.forced_reason = ""
-            for _ in range(max(1, int(steps))):
-                if len(self.states) <= 1:
-                    break
-                popped = self.states.pop()
-                self.repetition_counts[popped.position_key] -= 1
-                if self.repetition_counts[popped.position_key] <= 0:
-                    del self.repetition_counts[popped.position_key]
-                self.moves.pop()
-                self.move_meta.pop()
-
-    def load_pdn_game(
-        self,
-        pdn_game: Any,
-        *,
-        evals: dict[int, int] | None = None,
-    ) -> None:
-        with self.lock:
-            self.reset(
-                rules_profile=pdn_game.rules_profile or "project",
-                start_state=pdn_game.start,
-                black_name=pdn_game.black,
-                white_name=pdn_game.white,
-                tags=pdn_game.tags,
-            )
-            for idx, pm in enumerate(pdn_game.moves, start=1):
-                ann = pm.annotation or {}
-                ev = evals.get(idx) if evals and idx in evals else ann.get("cp")
-                t_ms = ann.get("t")
-                self.apply(
-                    pm.move,
-                    eval_cp=int(ev) if ev is not None else None,
-                    time_ms=int(t_ms) if t_ms is not None else None,
-                    comment=pm.comment or "",
-                    nag=pm.nag or "",
-                )
-            if pdn_game.result in ("1-0", "0-1", "1/2-1/2"):
-                st_out = outcome(
-                    self.current,
-                    repetition_count=self.repetition_counts[self.current.position_key],
-                    rules=self.rules,
-                )
-                if not st_out.terminal:
-                    self.forced_result = pdn_game.result
-                    self.forced_reason = pdn_game.termination or "recorded"
-
-    def to_payload(self) -> dict[str, Any]:
-        with self.lock:
-            cur = self.current
-            rep = self.repetition_counts[cur.position_key]
-            status = outcome(cur, repetition_count=rep, rules=self.rules)
-            terminal = status.terminal or (self.forced_result is not None)
-            if self.forced_result is not None:
-                result = self.forced_result
-                reason = self.forced_reason
-                winner = (
-                    "black" if result == "1-0" else ("red" if result == "0-1" else None)
-                )
-            else:
-                result = status.result_str
-                reason = status.reason
-                winner = (
-                    None
-                    if status.winner is None
-                    else ("black" if status.winner == BLACK else "red")
-                )
-
-            snapshots = []
-            for idx, st in enumerate(self.states):
-                lm = self.moves[idx - 1] if idx > 0 else None
-                snapshots.append(_snapshot_dict(st, lm))
-
-            return {
-                "rules_profile": self.rules_profile,
-                "start_fen": format_position(self.start_state),
-                "fen": format_position(cur),
-                "board": list(cur.board),
-                "turn": _turn_str(cur.turn),
-                "reversible_plies": cur.reversible_plies,
-                "ply": len(self.moves),
-                "legal_moves": [] if terminal else [_move_to_dict(m) for m in legal_moves(cur)],
-                "terminal": terminal,
-                "winner": winner,
-                "reason": reason,
-                "result": result,
-                "moves": list(self.move_meta),
-                "states": snapshots,
-                "black_name": self.black_name,
-                "white_name": self.white_name,
-                "tags": dict(self.tags),
-                "piece_counts": piece_counts(cur),
-            }
 
 
 class ArenaServer:

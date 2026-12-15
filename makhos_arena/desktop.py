@@ -1,22 +1,18 @@
 """Native desktop window launcher for MakhosArena.
 
-Prefers ``pywebview`` (WebView2 on Windows) when installed; otherwise launches
-Microsoft Edge or Google Chrome in standalone ``--app`` mode with an isolated
-temporary profile directory so MakhosArena behaves like a clean desktop window
-with zero browser chrome. Supports ``--browser`` (standard browser tab) and
-``--headless`` (server-only) modes for Linux/macOS/CI.
+Default ``desktop`` mode launches the true native Qt6 (PySide6) Arena 3.5.1-style
+workstation directly in-process (zero browser engine, zero Edge/Chrome spawn,
+zero browser right-click menus). Supports ``--browser`` (local aiohttp web UI
+in the system browser) and ``--headless`` (server-only) modes for Linux/macOS/CI.
 """
 
 from __future__ import annotations
 
 import asyncio
-import os
 from pathlib import Path
 import shutil
 import signal
-import subprocess
 import sys
-import tempfile
 import threading
 import time
 import webbrowser
@@ -114,7 +110,18 @@ def launch_desktop(
     width: int = 1440,
     height: int = 900,
 ) -> int:
-    """Start MakhosArena server and open the requested UI shell cleanly."""
+    """Launch MakhosArena in native Qt6 desktop mode, browser mode, or headless mode."""
+    if mode == "desktop":
+        try:
+            from .gui.main_window import run_qt_app
+        except ImportError as exc:
+            raise RuntimeError(
+                "Native desktop GUI requires PySide6-Essentials (`pip install PySide6-Essentials`). "
+                "Use `--browser` or `--headless` to run the web server mode instead."
+            ) from exc
+        return int(run_qt_app(data_dir=data_dir, width=width, height=height))
+
+    # --browser or --headless modes run the aiohttp server
     server = ArenaServer(host=host, port=port, data_dir=data_dir)
     ready = threading.Event()
     error_box: list[BaseException | None] = [None]
@@ -149,50 +156,7 @@ def launch_desktop(
                 pass
             return 0
 
-        if mode == "desktop":
-            try:
-                import webview  # type: ignore[import-not-found]
-            except ImportError:
-                webview = None
-
-            if webview is not None:
-                webview.create_window(
-                    "MakhosArena — Thai Makhos Studio",
-                    url,
-                    width=width,
-                    height=height,
-                    min_size=(1024, 680),
-                )
-                webview.start()
-                return 0
-
-            app_browser = find_app_browser()
-            if app_browser is not None:
-                profile_dir = Path(tempfile.mkdtemp(prefix="makhos-arena-app-"))
-                try:
-                    cmd = [
-                        app_browser,
-                        f"--app={url}",
-                        f"--window-size={width},{height}",
-                        f"--user-data-dir={profile_dir}",
-                        "--no-first-run",
-                        "--no-default-browser-check",
-                        "--disable-extensions",
-                    ]
-                    proc = subprocess.Popen(cmd)
-                    try:
-                        proc.wait()
-                    except KeyboardInterrupt:
-                        proc.terminate()
-                        try:
-                            proc.wait(timeout=3.0)
-                        except subprocess.TimeoutExpired:
-                            proc.kill()
-                    return 0
-                finally:
-                    shutil.rmtree(profile_dir, ignore_errors=True)
-
-        # Fallback or explicit --browser mode.
+        # Explicit --browser mode.
         webbrowser.open(url)
         _log("Press Ctrl+C to stop MakhosArena.")
         try:
