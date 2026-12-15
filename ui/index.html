@@ -3,104 +3,114 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>MakhosArena — Thai Makhos Studio</title>
+  <title>MakhosArena</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <!-- Top Desktop Title & Workspace Bar -->
+  <!-- Compact 38px Desktop Workstation Top Bar -->
   <header class="topbar">
     <div class="brand-group">
-      <div class="brand-logo" aria-hidden="true">👑</div>
-      <div>
-        <div class="brand-name" data-i18n="app_title">MakhosArena</div>
-        <div class="brand-sub" data-i18n="app_subtitle">Thai Makhos Studio</div>
-      </div>
+      <svg class="brand-emblem" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="10" fill="none" stroke="#c89b3c" stroke-width="1.8"/>
+        <circle cx="12" cy="12" r="6.4" fill="none" stroke="#c89b3c" stroke-width="1.1"/>
+        <path d="M12 7.2 L13.4 10.6 L16.8 12 L13.4 13.4 L12 16.8 L10.6 13.4 L7.2 12 L10.6 10.6 Z" fill="#c89b3c"/>
+      </svg>
+      <span class="brand-name" data-i18n="app_title">MakhosArena</span>
     </div>
 
     <nav class="workspace-nav" role="tablist" aria-label="Workspaces">
       <button type="button" class="ws-tab active" data-ws="play" data-i18n="ws_play">Play &amp; Analyze</button>
-      <button type="button" class="ws-tab" data-ws="tournament" data-i18n="ws_tournament">Tournament / SPRT</button>
-      <button type="button" class="ws-tab" data-ws="database" data-i18n="ws_database">PGN Database</button>
+      <button type="button" class="ws-tab" data-ws="tournament" data-i18n="ws_tournament">Tournament</button>
+      <button type="button" class="ws-tab" data-ws="database" data-i18n="ws_database">Database</button>
       <button type="button" class="ws-tab" data-ws="engines" data-i18n="ws_engines">Engines</button>
       <button type="button" class="ws-tab" data-ws="editor" data-i18n="ws_editor">Board Editor</button>
     </nav>
 
     <div class="topbar-right">
-      <span id="ws-status-pill" class="ws-pill">
+      <span id="ws-status-pill" class="ws-indicator">
         <span class="ws-dot"></span>
-        <span id="ws-status-text" data-i18n="ws_disconnected">Reconnecting WS…</span>
+        <span id="ws-status-text" data-i18n="ws_disconnected">Offline</span>
       </span>
-      <button type="button" id="btn-cmd-palette" class="icon-btn" data-i18n-title="cmd_palette_hint" title="Command Palette (Ctrl+K)">⌘ Ctrl+K</button>
-      <button type="button" id="btn-lang-toggle" class="icon-btn" title="Switch Language">TH / EN</button>
-      <button type="button" id="btn-theme-toggle" class="icon-btn" title="Toggle Dark/Light Theme">☀ / 🌙</button>
+      <button type="button" id="btn-cmd-palette" class="icon-btn" data-i18n-title="cmd_palette_hint" title="Command palette (Ctrl+K)">
+        <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 L14 14"/></svg>
+        <span>Ctrl+K</span>
+      </button>
+      <button type="button" id="btn-lang-toggle" class="icon-btn" title="Switch language">
+        <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M2.4 8h11.2M8 2c1.8 2 1.8 10 0 12M8 2C6.2 4 6.2 12 8 14"/></svg>
+        <span id="lang-label">TH</span>
+      </button>
+      <button type="button" id="btn-theme-toggle" class="icon-btn" title="Toggle appearance">
+        <svg id="theme-ico-dark" class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/></svg>
+        <svg id="theme-ico-light" class="ico" viewBox="0 0 16 16" aria-hidden="true" hidden><path d="M12.8 9.8A5.4 5.4 0 0 1 6.2 3.2a5.5 5.5 0 1 0 6.6 6.6z"/></svg>
+      </button>
     </div>
   </header>
 
   <main class="workspace-root">
-    <!-- WORKSPACE 1: PLAY & ANALYZE (4-Quadrant Arena Layout + Dual-Engine Dock) -->
+    <!-- WORKSPACE 1: PLAY & ANALYZE (Full-Bleed Docked Split Panes) -->
     <section id="ws-play" class="workspace active">
       <div class="play-layout">
-        <!-- Left Quadrant: Match Setup & Quick Actions -->
-        <aside class="play-left">
-          <div class="card">
-            <div class="card-title">
-              <span data-i18n="game_setup">Match Setup</span>
-              <span id="game-status-badge" class="badge">Live</span>
-            </div>
+        <!-- Flush Docked Left Sidebar (256px) -->
+        <aside class="pane play-left">
+          <div class="pane-header">
+            <span data-i18n="game_setup">Match setup</span>
+            <span id="game-status-badge" class="tag pass">Live</span>
+          </div>
 
+          <div class="pane-section">
             <div class="col">
-              <label for="play-mode" data-i18n="game_setup">Mode</label>
+              <label for="play-mode" data-i18n="mode_label">Mode</label>
               <select id="play-mode">
                 <option value="human_engine" data-i18n="mode_human_engine">Human vs Engine</option>
                 <option value="engine_engine" data-i18n="mode_engine_engine">Engine vs Engine</option>
-                <option value="analysis" data-i18n="mode_analysis">Analysis / Free Play</option>
+                <option value="analysis" data-i18n="mode_analysis">Analysis board</option>
               </select>
             </div>
 
             <div class="col">
-              <label for="play-black-player" data-i18n="black_first">Black / First Mover (Red Discs)</label>
+              <label for="play-black-player" data-i18n="black_first">Black — First mover (25–32)</label>
               <select id="play-black-player">
                 <option value="human" data-i18n="human">Human</option>
               </select>
             </div>
 
             <div class="col">
-              <label for="play-white-player" data-i18n="white_second">White / Second Mover (Dark Discs)</label>
+              <label for="play-white-player" data-i18n="white_second">Red — Second mover (1–8)</label>
               <select id="play-white-player">
                 <option value="human" data-i18n="human">Human</option>
               </select>
             </div>
 
             <div class="col">
-              <label for="play-rules" data-i18n="rules_profile">Rules Profile</label>
+              <label for="play-rules" data-i18n="rules_profile">Rules</label>
               <select id="play-rules">
-                <option value="project">project (Thai Makhos Standard)</option>
-                <option value="invincible2">invincible2 (64-ply / No 3-fold)</option>
+                <option value="project">project (Thai Makhos standard)</option>
+                <option value="invincible2">invincible2 (Clockless + 3-fold)</option>
                 <option value="tca2025">tca2025 (TCA 2025)</option>
               </select>
             </div>
 
             <div class="col">
-              <label for="play-tc-mode" data-i18n="time_control">Time Control</label>
+              <label for="play-tc-mode" data-i18n="time_control">Time control</label>
               <select id="play-tc-mode">
-                <option value="movetime">Fixed Time / Move</option>
-                <option value="fischer">Fischer Clock (Base + Inc)</option>
-                <option value="depth">Fixed Depth</option>
+                <option value="movetime">Fixed time per move</option>
+                <option value="fischer">Fischer clock (base + inc)</option>
+                <option value="depth">Fixed depth</option>
               </select>
             </div>
 
             <div id="tc-movetime-row" class="col">
-              <label for="play-movetime-ms" data-i18n="movetime_ms">Time / Move (ms)</label>
+              <label for="play-movetime-ms" data-i18n="movetime_ms">Time per move (ms)</label>
               <input id="play-movetime-ms" type="number" min="20" max="60000" step="50" value="300">
             </div>
 
             <div id="tc-fischer-row" class="grid-2" hidden>
               <div class="col">
-                <label for="play-base-sec" data-i18n="base_sec">Base (sec)</label>
+                <label for="play-base-sec" data-i18n="base_sec">Base (s)</label>
                 <input id="play-base-sec" type="number" min="5" max="3600" value="60">
               </div>
               <div class="col">
-                <label for="play-inc-ms" data-i18n="inc_ms">Inc (ms)</label>
+                <label for="play-inc-ms" data-i18n="inc_ms">Increment (ms)</label>
                 <input id="play-inc-ms" type="number" min="0" max="30000" step="100" value="500">
               </div>
             </div>
@@ -110,133 +120,161 @@
               <input id="play-depth" type="number" min="1" max="40" value="10">
             </div>
 
-            <div class="grid-2">
-              <button type="button" id="btn-start-match" class="btn btn-primary" data-i18n="start_match">Start / Apply</button>
-              <button type="button" id="btn-stop-match" class="btn btn-danger" data-i18n="stop_match">Pause / Stop</button>
-            </div>
-
-            <div class="grid-2">
-              <button type="button" id="btn-new-game" class="btn" data-i18n="new_game">New Game</button>
-              <button type="button" id="btn-save-game" class="btn btn-good" data-i18n="save_game">Save Game</button>
-            </div>
-
-            <div class="grid-2">
-              <button type="button" id="btn-copy-pgn" class="btn btn-sm" data-i18n="copy_pgn">Copy PGN</button>
-              <button type="button" id="btn-download-pgn" class="btn btn-sm" data-i18n="download_pgn">Download .pgn</button>
+            <div class="grid-2" style="margin-top:2px;">
+              <button type="button" id="btn-start-match" class="btn btn-primary" data-i18n="start_match">Start match</button>
+              <button type="button" id="btn-stop-match" class="btn" data-i18n="stop_match">Pause</button>
             </div>
           </div>
 
-          <div class="card">
-            <div class="card-title">
-              <span>Game Info</span>
-              <span id="play-ply-counter" class="badge">Ply 0</span>
+          <div class="pane-section">
+            <div class="grid-2">
+              <button type="button" id="btn-new-game" class="btn" data-i18n="new_game">New game</button>
+              <button type="button" id="btn-save-game" class="btn" data-i18n="save_game">Save game</button>
             </div>
-            <div id="play-info-summary" style="font-size:12px;color:var(--text-dim);">
-              Turn: Black (First Mover) · 8 vs 8
+            <div class="grid-2">
+              <button type="button" id="btn-copy-pgn" class="btn btn-sm" data-i18n="copy_pgn">Copy PGN</button>
+              <button type="button" id="btn-download-pgn" class="btn btn-sm" data-i18n="download_pgn">Download PGN</button>
+            </div>
+          </div>
+
+          <div class="pane-section">
+            <div class="row" style="justify-content:space-between;">
+              <label>Game state</label>
+              <span id="play-ply-counter" class="tag">Ply 0 / 0</span>
+            </div>
+            <div id="play-info-summary" style="font-size:12px;color:var(--ink-muted);font-variant-numeric:tabular-nums;">
+              Black to move, 8 vs 8 pieces
             </div>
           </div>
         </aside>
 
-        <!-- Center Quadrant: Digital Clocks + Vertical Eval Bar + Interactive Board + Transport -->
+        <!-- Center Hero Stage: Flush Player Strips + Eval Bar + Tactile Wooden Board + Transport -->
         <div class="play-center">
-          <div id="player-bar-top" class="player-bar">
-            <div class="player-title">
-              <span id="top-color-dot">⚫</span>
-              <span id="top-player-name">Second Mover</span>
-              <span id="top-piece-count" class="badge">8M 0K</span>
+          <div class="board-column">
+            <div id="player-bar-top" class="player-bar">
+              <div class="player-title">
+                <span id="top-color-dot" class="disc-swatch red" aria-hidden="true"></span>
+                <span id="top-player-name" class="player-name-text">Red (Second mover)</span>
+                <span id="top-piece-count" class="piece-count-meta">8M 0K</span>
+              </div>
+              <div id="clock-top" class="clock-display">01:00.0</div>
             </div>
-            <div id="clock-top" class="clock-display">01:00.0</div>
-          </div>
 
-          <div class="board-stage">
-            <div class="eval-bar-wrap" title="Live Evaluation (First Mover perspective)">
-              <div id="eval-bar-fill" class="eval-bar-fill" style="height:50%;"></div>
-              <div id="eval-bar-label" class="eval-bar-label">0.00</div>
+            <div class="board-stage">
+              <div class="eval-bar-wrap" title="Evaluation (first mover perspective)">
+                <div id="eval-bar-fill" class="eval-bar-fill" style="height:50%;"></div>
+                <div id="eval-bar-label" class="eval-bar-label">0.0</div>
+              </div>
+              <div id="main-board"></div>
             </div>
-            <div id="main-board"></div>
-          </div>
 
-          <div id="player-bar-bottom" class="player-bar active-turn">
-            <div class="player-title">
-              <span id="bottom-color-dot">🔴</span>
-              <span id="bottom-player-name">First Mover</span>
-              <span id="bottom-piece-count" class="badge">8M 0K</span>
+            <div id="player-bar-bottom" class="player-bar active-turn">
+              <div class="player-title">
+                <span id="bottom-color-dot" class="disc-swatch black" aria-hidden="true"></span>
+                <span id="bottom-player-name" class="player-name-text">Black (First mover)</span>
+                <span id="bottom-piece-count" class="piece-count-meta">8M 0K</span>
+              </div>
+              <div id="clock-bottom" class="clock-display">01:00.0</div>
             </div>
-            <div id="clock-bottom" class="clock-display">01:00.0</div>
-          </div>
 
-          <div class="transport-bar">
-            <button type="button" id="btn-nav-start" class="btn btn-sm" title="Start (Home)">|&lt;</button>
-            <button type="button" id="btn-nav-prev" class="btn btn-sm" title="Prev (Left)">&lt;</button>
-            <button type="button" id="btn-nav-autoplay" class="btn btn-sm" title="Auto-Replay">▶</button>
-            <button type="button" id="btn-nav-next" class="btn btn-sm" title="Next (Right)">&gt;</button>
-            <button type="button" id="btn-nav-end" class="btn btn-sm" title="End (End)">&gt;|</button>
-            <button type="button" id="btn-flip-board" class="btn btn-sm" data-i18n="flip_board">Flip (F)</button>
-            <button type="button" id="btn-hint" class="btn btn-sm btn-primary" data-i18n="hint">Hint (H)</button>
-            <button type="button" id="btn-undo" class="btn btn-sm" data-i18n="undo">Undo</button>
-            <button type="button" id="btn-resign" class="btn btn-sm btn-danger" data-i18n="resign">Resign</button>
-            <button type="button" id="btn-adjudicate" class="btn btn-sm" data-i18n="draw_adj">Adjudicate</button>
+            <div class="transport-bar">
+              <div class="transport-group">
+                <button type="button" id="btn-nav-start" class="btn btn-icon" title="Start (Home)" aria-label="Start">
+                  <svg class="ico" viewBox="0 0 16 16"><path d="M4 3.5v9M12 3.5L6.5 8 12 12.5"/></svg>
+                </button>
+                <button type="button" id="btn-nav-prev" class="btn btn-icon" title="Previous move (Left)" aria-label="Previous">
+                  <svg class="ico" viewBox="0 0 16 16"><path d="M10.5 3.5L5.5 8l5 4.5"/></svg>
+                </button>
+                <button type="button" id="btn-nav-autoplay" class="btn btn-icon" title="Auto-replay" aria-label="Auto-replay">
+                  <svg class="ico" viewBox="0 0 16 16"><path d="M5 3.2L12.5 8 5 12.8z" fill="currentColor" stroke="none"/></svg>
+                </button>
+                <button type="button" id="btn-nav-next" class="btn btn-icon" title="Next move (Right)" aria-label="Next">
+                  <svg class="ico" viewBox="0 0 16 16"><path d="M5.5 3.5L10.5 8l-5 4.5"/></svg>
+                </button>
+                <button type="button" id="btn-nav-end" class="btn btn-icon" title="End (End)" aria-label="End">
+                  <svg class="ico" viewBox="0 0 16 16"><path d="M12 3.5v9M4 3.5L9.5 8 4 12.5"/></svg>
+                </button>
+              </div>
+
+              <div class="transport-group">
+                <button type="button" id="btn-flip-board" class="btn btn-sm" title="Flip board (F)">
+                  <svg class="ico" viewBox="0 0 16 16"><path d="M4 6l3-3 3 3M7 3v7M12 10l-3 3-3-3M9 13V6"/></svg>
+                  <span data-i18n="flip_board">Flip</span>
+                </button>
+                <button type="button" id="btn-hint" class="btn btn-sm btn-primary" title="Engine hint (H)">
+                  <svg class="ico" viewBox="0 0 16 16"><path d="M8 2.2a4 4 0 0 1 2.4 7.2c-.6.5-.9 1-.9 1.6H6.5c0-.6-.3-1.1-.9-1.6A4 4 0 0 1 8 2.2zM6.5 13.5h3"/></svg>
+                  <span data-i18n="hint">Hint</span>
+                </button>
+                <button type="button" id="btn-undo" class="btn btn-sm" data-i18n="undo">Undo</button>
+                <button type="button" id="btn-resign" class="btn btn-sm btn-danger" data-i18n="resign">Resign</button>
+                <button type="button" id="btn-adjudicate" class="btn btn-sm" data-i18n="draw_adj">Adjudicate</button>
+              </div>
+            </div>
           </div>
         </div>
 
-        <!-- Right Quadrant: 4 Clean Tabs -->
-        <aside class="play-right card">
+        <!-- Flush Docked Right Pane (340px) -->
+        <aside class="pane play-right">
           <div class="right-tabs" role="tablist">
-            <button type="button" class="rtab active" data-rtab="moves" data-i18n="tab_moves">Moves &amp; Comments</button>
-            <button type="button" class="rtab" data-rtab="charts" data-i18n="tab_charts">Eval / Time Chart</button>
-            <button type="button" class="rtab" data-rtab="position" data-i18n="tab_position">Legal &amp; FEN</button>
-            <button type="button" class="rtab" data-rtab="console" data-i18n="tab_console">Debug Console</button>
+            <button type="button" class="rtab active" data-rtab="moves" data-i18n="tab_moves">Notation</button>
+            <button type="button" class="rtab" data-rtab="charts" data-i18n="tab_charts">Eval graph</button>
+            <button type="button" class="rtab" data-rtab="position" data-i18n="tab_position">Position</button>
+            <button type="button" class="rtab" data-rtab="console" data-i18n="tab_console">Console</button>
           </div>
 
-          <!-- Tab 1: Moves & Comments -->
+          <!-- Tab 1: Classic 2-Column Notation + Comment Editor -->
           <div id="rtab-moves" class="rtab-pane active">
             <div id="move-list" class="move-list"></div>
-            <div class="row">
-              <select id="move-nag-select" style="width:92px;">
-                <option value="">NAG —</option>
-                <option value="!!">!! Brilliant</option>
-                <option value="!">! Good</option>
-                <option value="!?">!? Interesting</option>
-                <option value="?!">?! Dubious</option>
-                <option value="?">? Mistake</option>
-                <option value="??">?? Blunder</option>
+            <div class="comment-bar">
+              <select id="move-nag-select" style="width:68px;flex:none;">
+                <option value="">NAG</option>
+                <option value="!!">!!</option>
+                <option value="!">!</option>
+                <option value="!?">!?</option>
+                <option value="?!">?!</option>
+                <option value="?">?</option>
+                <option value="??">??</option>
               </select>
-              <input id="move-comment-input" type="text" data-i18n-placeholder="comment_placeholder" placeholder="Move comment...">
-              <button type="button" id="btn-save-comment" class="btn btn-sm btn-primary" data-i18n="save_comment">Save Note</button>
+              <input id="move-comment-input" type="text" data-i18n-placeholder="comment_placeholder" placeholder="Add note for selected move">
+              <button type="button" id="btn-save-comment" class="btn btn-sm btn-primary" data-i18n="save_comment">Save note</button>
             </div>
           </div>
 
-          <!-- Tab 2: Eval / Time Chart -->
+          <!-- Tab 2: Flat SVG Eval / Move-Time Graph -->
           <div id="rtab-charts" class="rtab-pane">
-            <label data-i18n="eval_chart_title">Evaluation (First Mover Perspective)</label>
-            <div id="eval-chart"></div>
-            <label data-i18n="time_chart_title">Move Time (ms)</label>
-            <div id="time-chart"></div>
-            <div id="accuracy-summary" style="font-size:12px;color:var(--text-dim);"></div>
+            <div class="pane-section" style="flex:1;overflow-y:auto;">
+              <label data-i18n="eval_chart_title">Evaluation (first mover perspective)</label>
+              <div id="eval-chart"></div>
+              <label data-i18n="time_chart_title" style="margin-top:6px;">Move time (ms)</label>
+              <div id="time-chart"></div>
+              <div id="accuracy-summary" style="font-size:12px;color:var(--ink-muted);font-family:var(--font-mono);"></div>
+            </div>
           </div>
 
           <!-- Tab 3: Legal Moves & FEN -->
           <div id="rtab-position" class="rtab-pane">
-            <label data-i18n="legal_moves_label">Legal Moves</label>
-            <div id="legal-moves-chips" class="row" style="max-height:140px;overflow-y:auto;"></div>
-            <label for="play-fen-input" data-i18n="fen_label">Position FEN</label>
-            <textarea id="play-fen-input" rows="3" style="font-family:var(--font-mono);font-size:11.5px;"></textarea>
-            <div class="grid-2">
-              <button type="button" id="btn-copy-fen" class="btn btn-sm" data-i18n="copy_fen">Copy FEN</button>
-              <button type="button" id="btn-load-fen" class="btn btn-sm btn-primary" data-i18n="load_fen">Load FEN</button>
+            <div class="pane-section" style="flex:1;overflow-y:auto;">
+              <label data-i18n="legal_moves_label">Legal moves</label>
+              <div id="legal-moves-chips" class="row" style="max-height:150px;overflow-y:auto;"></div>
+              <label for="play-fen-input" data-i18n="fen_label" style="margin-top:4px;">Position FEN</label>
+              <textarea id="play-fen-input" rows="3" style="font-family:var(--font-mono);font-size:11.5px;"></textarea>
+              <div class="grid-2">
+                <button type="button" id="btn-copy-fen" class="btn btn-sm" data-i18n="copy_fen">Copy FEN</button>
+                <button type="button" id="btn-load-fen" class="btn btn-sm btn-primary" data-i18n="load_fen">Load FEN</button>
+              </div>
+              <div id="position-metrics" style="font-size:11.5px;color:var(--ink-muted);font-family:var(--font-mono);"></div>
             </div>
-            <div id="position-metrics" style="font-size:12px;color:var(--text-dim);font-family:var(--font-mono);"></div>
           </div>
 
           <!-- Tab 4: Protocol Debug Console -->
           <div id="rtab-console" class="rtab-pane">
-            <div class="row">
-              <select id="console-engine-select" style="flex:1;"></select>
-              <input id="console-filter" type="text" style="width:120px;" data-i18n-placeholder="console_filter" placeholder="Filter...">
+            <div class="toolbar" style="padding:6px 8px;">
+              <select id="console-engine-select" style="flex:1;min-width:90px;"></select>
+              <input id="console-filter" type="text" style="width:98px;" data-i18n-placeholder="console_filter" placeholder="Filter log">
               <button type="button" id="btn-console-clear" class="btn btn-sm" data-i18n="console_clear">Clear</button>
             </div>
             <div id="console-output" class="console-box"></div>
-            <div class="row">
+            <div class="comment-bar">
               <input id="console-raw-input" type="text" placeholder="uci / tci / isready / go movetime 200" style="flex:1;font-family:var(--font-mono);">
               <button type="button" id="btn-console-send" class="btn btn-sm btn-primary" data-i18n="console_send">Send</button>
             </div>
@@ -244,39 +282,39 @@
         </aside>
       </div>
 
-      <!-- Bottom Dock: Dual-Engine Live Analysis -->
+      <!-- Flush Bottom Dual-Engine Tabular Analysis Dock (130px) -->
       <div class="analysis-dock">
         <div class="engine-slot" id="analysis-slot-1">
           <div class="slot-head">
-            <span class="badge" data-i18n="engine_slot_1">Engine 1</span>
+            <span class="tag accent" data-i18n="engine_slot_1">Slot 1</span>
             <select id="slot1-engine"></select>
-            <select id="slot1-multipv" style="width:74px;flex:none;" title="MultiPV">
+            <select id="slot1-multipv" style="width:66px;flex:none;" title="MultiPV">
               <option value="1">PV 1</option>
               <option value="2">PV 2</option>
               <option value="3" selected>PV 3</option>
             </select>
             <button type="button" id="btn-slot1-start" class="btn btn-sm btn-primary" data-i18n="analyze_start">Analyze</button>
             <button type="button" id="btn-slot1-stop" class="btn btn-sm btn-danger" data-i18n="analyze_stop">Stop</button>
-            <button type="button" id="btn-slot1-clear" class="btn btn-sm" data-i18n="clear_hash">Clear Hash</button>
+            <button type="button" id="btn-slot1-clear" class="btn btn-sm" data-i18n="clear_hash">Clear hash</button>
           </div>
-          <div id="slot1-meta" style="font-size:11px;color:var(--text-dim);font-family:var(--font-mono);">Idle</div>
+          <div id="slot1-meta" class="slot-meta">Idle</div>
           <div id="slot1-lines" class="slot-lines"></div>
         </div>
 
         <div class="engine-slot" id="analysis-slot-2">
           <div class="slot-head">
-            <span class="badge warn" data-i18n="engine_slot_2">Engine 2</span>
+            <span class="tag" data-i18n="engine_slot_2">Slot 2</span>
             <select id="slot2-engine"></select>
-            <select id="slot2-multipv" style="width:74px;flex:none;" title="MultiPV">
+            <select id="slot2-multipv" style="width:66px;flex:none;" title="MultiPV">
               <option value="1">PV 1</option>
               <option value="2">PV 2</option>
               <option value="3">PV 3</option>
             </select>
             <button type="button" id="btn-slot2-start" class="btn btn-sm btn-primary" data-i18n="analyze_start">Analyze</button>
             <button type="button" id="btn-slot2-stop" class="btn btn-sm btn-danger" data-i18n="analyze_stop">Stop</button>
-            <button type="button" id="btn-slot2-clear" class="btn btn-sm" data-i18n="clear_hash">Clear Hash</button>
+            <button type="button" id="btn-slot2-clear" class="btn btn-sm" data-i18n="clear_hash">Clear hash</button>
           </div>
-          <div id="slot2-meta" style="font-size:11px;color:var(--text-dim);font-family:var(--font-mono);">Idle</div>
+          <div id="slot2-meta" class="slot-meta">Idle</div>
           <div id="slot2-lines" class="slot-lines"></div>
         </div>
       </div>
@@ -284,184 +322,180 @@
 
     <!-- WORKSPACE 2: CONCURRENT TOURNAMENT / GAUNTLET / SPRT STUDIO -->
     <section id="ws-tournament" class="workspace">
-      <div class="split-grid">
-        <!-- Left: Tournament Configuration Wizard -->
-        <div class="card" style="overflow-y:auto;">
-          <div class="card-title">
-            <span data-i18n="tourney_title">Tournament / Gauntlet / SPRT Studio</span>
-          </div>
-
-          <div class="col">
-            <label for="t-name" data-i18n="tourney_name">Tournament Name</label>
-            <input id="t-name" type="text" value="MakhosArena Gauntlet">
-          </div>
-
-          <div class="grid-2">
+      <div class="split-pane">
+        <aside class="pane split-pane-left">
+          <div class="pane-header"><span data-i18n="tourney_title">Tournament setup</span></div>
+          <div class="pane-section">
             <div class="col">
-              <label for="t-format" data-i18n="tourney_format">Format</label>
-              <select id="t-format">
-                <option value="gauntlet" data-i18n="tourney_gauntlet">Gauntlet (1 vs Field)</option>
-                <option value="match" data-i18n="tourney_match">Head-to-Head Match</option>
-                <option value="round_robin" data-i18n="tourney_rr">Round-Robin</option>
-                <option value="sprt" data-i18n="tourney_sprt">Paired-Opening SPRT</option>
-              </select>
+              <label for="t-name" data-i18n="tourney_name">Event name</label>
+              <input id="t-name" type="text" value="MakhosArena Gauntlet">
             </div>
-            <div class="col">
-              <label for="t-rules" data-i18n="rules_profile">Rules Profile</label>
-              <select id="t-rules">
-                <option value="project">project</option>
-                <option value="invincible2">invincible2</option>
-                <option value="tca2025">tca2025</option>
-              </select>
-            </div>
-          </div>
 
-          <div class="col">
-            <label for="t-hero-engine">Hero / Challenger Engine (1st engine for Gauntlet / SPRT)</label>
-            <select id="t-hero-engine"></select>
-          </div>
-
-          <div class="col">
-            <label>Participants / Opponents (Select 1 or more)</label>
-            <div id="t-engine-checklist" class="col" style="max-height:130px;overflow-y:auto;padding:6px;border:1px solid var(--border);border-radius:6px;background:var(--bg-input);"></div>
-          </div>
-
-          <div class="grid-3">
-            <div class="col">
-              <label for="t-pairs" data-i18n="tourney_pairs">Opening Pairs</label>
-              <input id="t-pairs" type="number" min="1" max="1000" value="4">
-            </div>
-            <div class="col">
-              <label for="t-workers" data-i18n="tourney_workers">Workers</label>
-              <input id="t-workers" type="number" min="1" max="16" value="2">
-            </div>
-            <div class="col">
-              <label for="t-movetime">Time / Move (ms)</label>
-              <input id="t-movetime" type="number" min="20" max="60000" step="20" value="100">
-            </div>
-          </div>
-
-          <div class="grid-2">
-            <div class="col">
-              <label for="t-openings" data-i18n="tourney_openings">Openings</label>
-              <select id="t-openings">
-                <option value="balanced_2ply">Balanced 2-ply</option>
-                <option value="balanced_4ply">Balanced 4-ply</option>
-                <option value="startpos">Start Position Only</option>
-              </select>
-            </div>
-            <div class="col">
-              <label for="t-seed">Opening Seed</label>
-              <input id="t-seed" type="number" value="20261215">
-            </div>
-          </div>
-
-          <div id="t-sprt-params" class="grid-2" hidden>
-            <div class="col">
-              <label for="t-elo0">SPRT Elo0</label>
-              <input id="t-elo0" type="number" step="0.5" value="0">
-            </div>
-            <div class="col">
-              <label for="t-elo1">SPRT Elo1</label>
-              <input id="t-elo1" type="number" step="0.5" value="10">
-            </div>
-            <div class="col">
-              <label for="t-alpha">Alpha</label>
-              <input id="t-alpha" type="number" step="0.01" value="0.05">
-            </div>
-            <div class="col">
-              <label for="t-beta">Beta</label>
-              <input id="t-beta" type="number" step="0.01" value="0.05">
-            </div>
-          </div>
-
-          <label class="row" style="cursor:pointer;">
-            <input id="t-use-overrides" type="checkbox" checked style="width:auto;">
-            <span data-i18n="tourney_global_override">Apply Global Engine Overrides</span>
-          </label>
-          <label class="row" style="cursor:pointer;">
-            <input id="t-use-adjudicate" type="checkbox" checked style="width:auto;">
-            <span data-i18n="tourney_adjudicate">Symmetric Resign / Draw Adjudication</span>
-          </label>
-
-          <div class="row">
-            <button type="button" id="btn-t-start" class="btn btn-primary" style="flex:1;" data-i18n="tourney_start">Launch Tournament</button>
-            <button type="button" id="btn-t-stop" class="btn btn-danger" data-i18n="tourney_stop">Stop</button>
-            <button type="button" id="btn-t-resume" class="btn btn-good" data-i18n="tourney_resume">Resume</button>
-          </div>
-
-          <div class="col">
-            <label for="t-history-select">Saved / Active Tournaments</label>
-            <select id="t-history-select"></select>
-          </div>
-        </div>
-
-        <!-- Right: Live Standings, Pentanomial/SPRT Monitor, Live Games & Exports -->
-        <div class="col" style="gap:10px;min-height:0;overflow:auto;">
-          <div class="card">
-            <div class="card-title">
-              <span data-i18n="tourney_crosstable">Live Standings &amp; Crosstable</span>
-              <div class="row">
-                <span id="t-status-badge" class="badge">Idle</span>
-                <button type="button" id="btn-t-export-pgn" class="btn btn-sm" data-i18n="tourney_export_pgn">Export .pgn</button>
-                <button type="button" id="btn-t-export-html" class="btn btn-sm" data-i18n="tourney_export_html">Export .html</button>
-                <button type="button" id="btn-t-export-md" class="btn btn-sm" data-i18n="tourney_export_md">Export .md</button>
-                <button type="button" id="btn-t-export-csv" class="btn btn-sm" data-i18n="tourney_export_csv">Export .csv</button>
+            <div class="grid-2">
+              <div class="col">
+                <label for="t-format" data-i18n="tourney_format">Format</label>
+                <select id="t-format">
+                  <option value="gauntlet" data-i18n="tourney_gauntlet">Gauntlet</option>
+                  <option value="match" data-i18n="tourney_match">Match (1v1)</option>
+                  <option value="round_robin" data-i18n="tourney_rr">Round-Robin</option>
+                  <option value="sprt" data-i18n="tourney_sprt">SPRT (H0/H1)</option>
+                </select>
+              </div>
+              <div class="col">
+                <label for="t-rules" data-i18n="rules_profile">Rules</label>
+                <select id="t-rules">
+                  <option value="project">project</option>
+                  <option value="invincible2">invincible2</option>
+                  <option value="tca2025">tca2025</option>
+                </select>
               </div>
             </div>
-            <div class="table-scroll" style="max-height:220px;">
-              <table class="data-table" id="t-standings-table">
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>Engine</th>
-                    <th>Games</th>
-                    <th>W</th>
-                    <th>D</th>
-                    <th>L</th>
-                    <th>Score %</th>
-                    <th>Elo</th>
-                  </tr>
-                </thead>
-                <tbody id="t-standings-body"></tbody>
-              </table>
+
+            <div class="col">
+              <label for="t-hero-engine">Anchor / challenger engine</label>
+              <select id="t-hero-engine"></select>
+            </div>
+
+            <div class="col">
+              <label>Participants</label>
+              <div id="t-engine-checklist" class="checklist-box"></div>
+            </div>
+
+            <div class="grid-3">
+              <div class="col">
+                <label for="t-pairs" data-i18n="tourney_pairs">Pairs</label>
+                <input id="t-pairs" type="number" min="1" max="1000" value="4">
+              </div>
+              <div class="col">
+                <label for="t-workers" data-i18n="tourney_workers">Workers</label>
+                <input id="t-workers" type="number" min="1" max="16" value="2">
+              </div>
+              <div class="col">
+                <label for="t-movetime">Move (ms)</label>
+                <input id="t-movetime" type="number" min="20" max="60000" step="20" value="100">
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <div class="col">
+                <label for="t-openings" data-i18n="tourney_openings">Openings</label>
+                <select id="t-openings">
+                  <option value="balanced_2ply">Balanced 2-ply</option>
+                  <option value="balanced_4ply">Balanced 4-ply</option>
+                  <option value="startpos">Start position</option>
+                </select>
+              </div>
+              <div class="col">
+                <label for="t-seed">Seed</label>
+                <input id="t-seed" type="number" value="20261215">
+              </div>
+            </div>
+
+            <div id="t-sprt-params" class="grid-2" hidden>
+              <div class="col">
+                <label for="t-elo0">Elo0</label>
+                <input id="t-elo0" type="number" step="0.5" value="0">
+              </div>
+              <div class="col">
+                <label for="t-elo1">Elo1</label>
+                <input id="t-elo1" type="number" step="0.5" value="10">
+              </div>
+              <div class="col">
+                <label for="t-alpha">Alpha</label>
+                <input id="t-alpha" type="number" step="0.01" value="0.05">
+              </div>
+              <div class="col">
+                <label for="t-beta">Beta</label>
+                <input id="t-beta" type="number" step="0.01" value="0.05">
+              </div>
+            </div>
+
+            <label class="check-row">
+              <input id="t-use-overrides" type="checkbox" checked>
+              <span data-i18n="tourney_global_override">Apply global engine overrides</span>
+            </label>
+            <label class="check-row">
+              <input id="t-use-adjudicate" type="checkbox" checked>
+              <span data-i18n="tourney_adjudicate">Symmetric resign and draw adjudication</span>
+            </label>
+
+            <div class="row">
+              <button type="button" id="btn-t-start" class="btn btn-primary" style="flex:1;" data-i18n="tourney_start">Run tournament</button>
+              <button type="button" id="btn-t-stop" class="btn btn-danger" data-i18n="tourney_stop">Stop</button>
+              <button type="button" id="btn-t-resume" class="btn btn-good" data-i18n="tourney_resume">Resume</button>
             </div>
           </div>
 
-          <div class="card">
-            <div class="card-title">
-              <span data-i18n="tourney_sprt_box">Pentanomial &amp; SPRT Monitor</span>
-              <span id="t-sprt-status" class="badge">—</span>
+          <div class="pane-section">
+            <label for="t-history-select">Saved tournaments</label>
+            <select id="t-history-select"></select>
+          </div>
+        </aside>
+
+        <div class="pane split-pane-right">
+          <div class="pane-header">
+            <div class="row">
+              <span data-i18n="tourney_crosstable">Standings and crosstable</span>
+              <span id="t-status-badge" class="tag">Idle</span>
             </div>
-            <div id="t-penta-summary" style="font-family:var(--font-mono);font-size:12px;">
-              Penta [LL, LD, DD/WL, WD, WW]: — | Elo: — | LLR: —
+            <div class="row">
+              <button type="button" id="btn-t-export-pgn" class="btn btn-sm" data-i18n="tourney_export_pgn">PGN</button>
+              <button type="button" id="btn-t-export-html" class="btn btn-sm" data-i18n="tourney_export_html">HTML</button>
+              <button type="button" id="btn-t-export-md" class="btn btn-sm" data-i18n="tourney_export_md">Markdown</button>
+              <button type="button" id="btn-t-export-csv" class="btn btn-sm" data-i18n="tourney_export_csv">CSV</button>
+            </div>
+          </div>
+
+          <div class="table-scroll" style="flex:none;max-height:210px;border-bottom:1px solid var(--border);">
+            <table class="data-table" id="t-standings-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Engine</th>
+                  <th>Games</th>
+                  <th>W</th>
+                  <th>D</th>
+                  <th>L</th>
+                  <th>Score</th>
+                  <th>Elo</th>
+                </tr>
+              </thead>
+              <tbody id="t-standings-body"></tbody>
+            </table>
+          </div>
+
+          <div class="pane-section" style="background:var(--surface-input);">
+            <div class="row" style="justify-content:space-between;">
+              <span id="t-penta-summary" style="font-family:var(--font-mono);font-size:12px;">
+                Pentanomial [LL, LD, DD/WL, WD, WW]: — | Elo: — | LLR: —
+              </span>
+              <span id="t-sprt-status" class="tag">—</span>
             </div>
             <div class="llr-track">
               <div id="t-llr-fill" class="llr-fill" style="width:50%;"></div>
             </div>
           </div>
 
-          <div class="card" style="flex:1;min-height:180px;">
-            <div class="card-title">
-              <span data-i18n="tourney_live_games">Live / Recent Games</span>
-              <span id="t-progress-text" style="font-size:11.5px;color:var(--text-dim);">0 / 0 games</span>
-            </div>
-            <div class="table-scroll">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>Pair</th>
-                    <th>Black (1st)</th>
-                    <th>White (2nd)</th>
-                    <th>Result</th>
-                    <th>Plies</th>
-                    <th>Reason</th>
-                  </tr>
-                </thead>
-                <tbody id="t-games-body"></tbody>
-              </table>
-            </div>
+          <div class="pane-header">
+            <span data-i18n="tourney_live_games">Games</span>
+            <span id="t-progress-text" class="tag">0 / 0</span>
+          </div>
+
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Pair</th>
+                  <th>Black (1st)</th>
+                  <th>Red (2nd)</th>
+                  <th>Result</th>
+                  <th>Plies</th>
+                  <th>Termination</th>
+                </tr>
+              </thead>
+              <tbody id="t-games-body"></tbody>
+            </table>
           </div>
         </div>
       </div>
@@ -469,54 +503,49 @@
 
     <!-- WORKSPACE 3: PGN / PDN MULTI-GAME DATABASE -->
     <section id="ws-database" class="workspace">
-      <div class="card">
-        <div class="card-title">
-          <span data-i18n="db_title">PGN / PDN Multi-Game Database</span>
-          <div class="row">
-            <input type="file" id="db-file-input" accept=".pgn,.pdn,.txt" hidden>
-            <button type="button" id="btn-db-upload" class="btn btn-sm btn-primary" data-i18n="db_upload">Open .pgn / .pdn File</button>
-            <select id="db-local-select" style="width:260px;"></select>
-            <button type="button" id="btn-db-load-local" class="btn btn-sm" data-i18n="db_quick_load">Quick-Load Local PGN</button>
-            <button type="button" id="btn-db-export" class="btn btn-sm" data-i18n="db_export_filtered">Export Filtered .pgn</button>
-          </div>
-        </div>
-
-        <div class="grid-2">
-          <textarea id="db-paste-input" rows="3" placeholder="Paste single or multi-game Thai Makhos PDN/PGN text here..." style="font-family:var(--font-mono);font-size:11.5px;"></textarea>
-          <div class="col" style="justify-content:space-between;">
-            <div class="row">
-              <input id="db-search-input" type="text" style="flex:1;" data-i18n-placeholder="db_search_placeholder" placeholder="Filter by player, event, opening, result...">
-              <select id="db-result-filter" style="width:110px;">
-                <option value="">All Results</option>
-                <option value="1-0">1-0</option>
-                <option value="1/2-1/2">1/2-1/2</option>
-                <option value="0-1">0-1</option>
-                <option value="*">*</option>
-              </select>
-            </div>
-            <div class="row">
-              <button type="button" id="btn-db-parse-paste" class="btn btn-sm btn-primary" data-i18n="db_paste_load">Parse Pasted PGN</button>
-              <button type="button" id="btn-db-open-play" class="btn btn-sm btn-good" data-i18n="db_open_game">Open in Play &amp; Analyze</button>
-              <select id="db-annotate-engine" style="width:160px;"></select>
-              <input id="db-annotate-ms" type="number" min="20" max="5000" value="80" style="width:74px;" title="ms per ply">
-              <button type="button" id="btn-db-annotate" class="btn btn-sm" data-i18n="db_annotate">Auto-Annotate Game</button>
-            </div>
-          </div>
-        </div>
-
-        <div id="db-scoreboard-banner" style="font-family:var(--font-mono);font-size:12px;color:var(--gold);">
-          No PGN loaded yet. Load a local gauntlet file or paste/drop a .pgn/.pdn file.
+      <div class="pane-header">
+        <span data-i18n="db_title">PGN database</span>
+        <div class="row">
+          <input type="file" id="db-file-input" accept=".pgn,.pdn,.txt" hidden>
+          <button type="button" id="btn-db-upload" class="btn btn-sm btn-primary" data-i18n="db_upload">Open file</button>
+          <select id="db-local-select" style="width:270px;height:24px;padding:0 6px;"></select>
+          <button type="button" id="btn-db-load-local" class="btn btn-sm" data-i18n="db_quick_load">Load local</button>
+          <button type="button" id="btn-db-export" class="btn btn-sm" data-i18n="db_export_filtered">Export filtered</button>
         </div>
       </div>
 
-      <div class="table-scroll" style="flex:1;">
+      <div class="toolbar">
+        <input id="db-search-input" type="text" style="flex:1;min-width:200px;" data-i18n-placeholder="db_search_placeholder" placeholder="Search player, event, opening, or result">
+        <select id="db-result-filter" style="width:110px;">
+          <option value="">All results</option>
+          <option value="1-0">1-0</option>
+          <option value="1/2-1/2">1/2-1/2</option>
+          <option value="0-1">0-1</option>
+          <option value="*">*</option>
+        </select>
+        <button type="button" id="btn-db-open-play" class="btn btn-sm btn-primary" data-i18n="db_open_game">Open on board</button>
+        <select id="db-annotate-engine" style="width:170px;"></select>
+        <input id="db-annotate-ms" type="number" min="20" max="5000" value="80" style="width:70px;" title="Time per ply (ms)">
+        <button type="button" id="btn-db-annotate" class="btn btn-sm" data-i18n="db_annotate">Auto-annotate</button>
+      </div>
+
+      <div class="toolbar" style="padding:6px 12px;background:var(--surface-input);">
+        <textarea id="db-paste-input" rows="2" placeholder="Paste PDN or PGN game text here" style="flex:1;font-family:var(--font-mono);font-size:11.5px;"></textarea>
+        <button type="button" id="btn-db-parse-paste" class="btn btn-sm" data-i18n="db_paste_load">Parse text</button>
+      </div>
+
+      <div id="db-scoreboard-banner" class="summary-strip">
+        Open a PGN file, choose a local archive, or paste game notation above.
+      </div>
+
+      <div class="table-scroll">
         <table class="data-table">
           <thead>
             <tr>
               <th>#</th>
               <th>Round</th>
               <th>Black (1st)</th>
-              <th>White (2nd)</th>
+              <th>Red (2nd)</th>
               <th>Result</th>
               <th>Plies</th>
               <th>Event</th>
@@ -530,81 +559,67 @@
 
     <!-- WORKSPACE 4: UNIVERSAL ENGINE MANAGER -->
     <section id="ws-engines" class="workspace">
-      <div class="card">
-        <div class="card-title">
-          <span data-i18n="eng_global_overrides">Global Tournament Overrides</span>
-          <div class="row">
-            <button type="button" id="btn-eng-discover" class="btn btn-sm btn-primary" data-i18n="eng_auto_discover">Auto-Discover Local Engines</button>
-            <button type="button" id="btn-eng-save-overrides" class="btn btn-sm btn-good" data-i18n="eng_save_overrides">Save Overrides</button>
-          </div>
-        </div>
-        <div class="row">
-          <div class="col" style="width:120px;">
-            <label for="ov-hash">Hash (MB)</label>
-            <input id="ov-hash" type="number" min="4" max="16384" value="64">
-          </div>
-          <div class="col" style="width:110px;">
-            <label for="ov-threads">Threads</label>
-            <input id="ov-threads" type="number" min="1" max="64" value="1">
-          </div>
-          <div class="col" style="width:140px;">
-            <label for="ov-isa">ISA Tier</label>
-            <select id="ov-isa">
-              <option value="auto">auto</option>
-              <option value="avx512">avx512</option>
-              <option value="avx2">avx2</option>
-              <option value="sse41">sse41</option>
-              <option value="generic">generic</option>
-            </select>
-          </div>
-          <div class="col" style="flex:1;min-width:180px;">
-            <label for="ov-tb-dir">Tablebase Dir</label>
-            <input id="ov-tb-dir" type="text" placeholder="Optional endgame tablebase directory">
-          </div>
-          <label class="row" style="margin-top:16px;cursor:pointer;">
-            <input id="ov-own-book" type="checkbox" style="width:auto;">
-            <span>OwnBook</span>
-          </label>
-        </div>
+      <div class="toolbar">
+        <strong data-i18n="eng_global_overrides" style="font-size:12.5px;margin-right:6px;">Global tournament overrides</strong>
+        <label for="ov-hash">Hash MB</label>
+        <input id="ov-hash" type="number" min="4" max="16384" value="64" style="width:76px;">
+        <label for="ov-threads">Threads</label>
+        <input id="ov-threads" type="number" min="1" max="64" value="1" style="width:62px;">
+        <label for="ov-isa">ISA</label>
+        <select id="ov-isa" style="width:94px;">
+          <option value="auto">auto</option>
+          <option value="avx512">avx512</option>
+          <option value="avx2">avx2</option>
+          <option value="sse41">sse41</option>
+          <option value="generic">generic</option>
+        </select>
+        <input id="ov-tb-dir" type="text" placeholder="Tablebase directory (optional)" style="flex:1;min-width:160px;">
+        <label class="check-row">
+          <input id="ov-own-book" type="checkbox">
+          <span>OwnBook</span>
+        </label>
+        <button type="button" id="btn-eng-save-overrides" class="btn btn-sm btn-good" data-i18n="eng_save_overrides">Save overrides</button>
+        <button type="button" id="btn-eng-discover" class="btn btn-sm btn-primary" data-i18n="eng_auto_discover">Discover local engines</button>
       </div>
 
-      <div class="split-grid" style="grid-template-columns:340px 1fr;">
-        <!-- Add Engine Form -->
-        <div class="card">
-          <div class="card-title"><span data-i18n="eng_add">Add Engine</span></div>
-          <div class="col">
-            <label for="eng-add-name">Engine Name</label>
-            <input id="eng-add-name" type="text" placeholder="e.g. Freed V2 PGO">
+      <div class="split-pane">
+        <aside class="pane split-pane-left">
+          <div class="pane-header"><span data-i18n="eng_add">Register engine</span></div>
+          <div class="pane-section">
+            <div class="col">
+              <label for="eng-add-name">Name</label>
+              <input id="eng-add-name" type="text" placeholder="Freed V2 PGO">
+            </div>
+            <div class="col">
+              <label for="eng-add-protocol">Protocol</label>
+              <select id="eng-add-protocol">
+                <option value="uci">UCI (Makhos-UCI)</option>
+                <option value="tci">TCI v1 (MakHosFish)</option>
+                <option value="adapter">Python Adapter</option>
+              </select>
+            </div>
+            <div class="col">
+              <label for="eng-add-cmd">Executable or command</label>
+              <input id="eng-add-cmd" type="text" placeholder="C:\path\to\engine.exe">
+            </div>
+            <div class="col">
+              <label for="eng-add-args">Arguments</label>
+              <input id="eng-add-args" type="text" placeholder="Optional arguments">
+            </div>
+            <div class="col">
+              <label for="eng-add-cwd">Working directory</label>
+              <input id="eng-add-cwd" type="text" placeholder="Optional directory">
+            </div>
+            <button type="button" id="btn-eng-add" class="btn btn-primary" data-i18n="eng_add">Register engine</button>
           </div>
-          <div class="col">
-            <label for="eng-add-protocol">Protocol</label>
-            <select id="eng-add-protocol">
-              <option value="uci">UCI (Makhos-UCI)</option>
-              <option value="tci">TCI v1 (MakHosFish)</option>
-              <option value="adapter">JSON Adapter (LiMakhos / Custom)</option>
-            </select>
-          </div>
-          <div class="col">
-            <label for="eng-add-cmd">Executable / Command</label>
-            <input id="eng-add-cmd" type="text" placeholder="C:\path\to\engine.exe or python">
-          </div>
-          <div class="col">
-            <label for="eng-add-args">Arguments (space-separated)</label>
-            <input id="eng-add-args" type="text" placeholder="Optional args e.g. -m makhos.uci">
-          </div>
-          <div class="col">
-            <label for="eng-add-cwd">Working Directory</label>
-            <input id="eng-add-cwd" type="text" placeholder="Optional working directory">
-          </div>
-          <button type="button" id="btn-eng-add" class="btn btn-primary" data-i18n="eng_add">Add Engine</button>
-          <div id="eng-action-output" class="console-box" style="min-height:110px;max-height:180px;"></div>
-        </div>
+          <div class="pane-header"><span>Verification log</span></div>
+          <div id="eng-action-output" class="console-box"></div>
+        </aside>
 
-        <!-- Registered Engines Table -->
-        <div class="card" style="min-height:0;">
-          <div class="card-title">
-            <span data-i18n="eng_title">Universal Engine Manager (UCI · TCI · Adapter)</span>
-            <span id="eng-count-badge" class="badge">0 engines</span>
+        <div class="pane split-pane-right">
+          <div class="pane-header">
+            <span data-i18n="eng_title">Registered engines</span>
+            <span id="eng-count-badge" class="tag">0</span>
           </div>
           <div class="table-scroll">
             <table class="data-table">
@@ -626,113 +641,124 @@
 
     <!-- WORKSPACE 5: BOARD EDITOR & PREFERENCES -->
     <section id="ws-editor" class="workspace">
-      <div class="split-grid" style="grid-template-columns:1fr 390px;">
-        <div class="card" style="align-items:center;">
-          <div class="card-title" style="width:100%;">
-            <span data-i18n="ed_title">Board Editor &amp; Arena Preferences</span>
-            <span id="ed-validity-badge" class="badge pass">Valid</span>
-          </div>
-          <div id="editor-board"></div>
-          <div style="width:100%;max-width:520px;" class="col">
-            <label data-i18n="ed_palette">Piece Palette (Left-click place, Right-click clear)</label>
+      <div class="split-pane" style="grid-template-columns:1fr 340px;">
+        <div class="editor-stage">
+          <div class="board-column" style="width:var(--board-size);">
+            <div class="row" style="justify-content:space-between;">
+              <strong data-i18n="ed_title">Board editor</strong>
+              <span id="ed-validity-badge" class="tag pass">Valid</span>
+            </div>
+            <div id="editor-board"></div>
+            <label data-i18n="ed_palette">Piece brush (left-click place, right-click clear)</label>
             <div class="editor-palette" id="ed-palette">
-              <button type="button" class="pal-btn active" data-piece="2">🔴 Black Man</button>
-              <button type="button" class="pal-btn" data-piece="4">🔴👑 Black King</button>
-              <button type="button" class="pal-btn" data-piece="1">⚫ Red Man</button>
-              <button type="button" class="pal-btn" data-piece="3">⚫👑 Red King</button>
-              <button type="button" class="pal-btn" data-piece="0">✕ Clear</button>
+              <button type="button" class="pal-btn active" data-piece="2">
+                <span class="disc-swatch black"></span><span>Black man</span>
+              </button>
+              <button type="button" class="pal-btn" data-piece="4">
+                <span class="disc-swatch black" style="box-shadow:inset 0 0 0 2px #c89b3c;"></span><span>Black king</span>
+              </button>
+              <button type="button" class="pal-btn" data-piece="1">
+                <span class="disc-swatch red"></span><span>Red man</span>
+              </button>
+              <button type="button" class="pal-btn" data-piece="3">
+                <span class="disc-swatch red" style="box-shadow:inset 0 0 0 2px #c89b3c;"></span><span>Red king</span>
+              </button>
+              <button type="button" class="pal-btn" data-piece="0">
+                <svg class="ico" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg><span>Erase</span>
+              </button>
             </div>
             <div class="grid-3">
               <div class="col">
-                <label for="ed-turn" data-i18n="ed_side_to_move">Side to Move</label>
+                <label for="ed-turn" data-i18n="ed_side_to_move">Side to move</label>
                 <select id="ed-turn">
-                  <option value="black">Black (1st)</option>
-                  <option value="red">Red (2nd)</option>
+                  <option value="black">Black (first mover)</option>
+                  <option value="red">Red (second mover)</option>
                 </select>
               </div>
               <div class="col">
-                <label for="ed-rev-plies" data-i18n="ed_rev_plies">Reversible Plies</label>
+                <label for="ed-rev-plies" data-i18n="ed_rev_plies">Reversible plies</label>
                 <input id="ed-rev-plies" type="number" min="0" max="200" value="0">
               </div>
               <div class="col" style="justify-content:flex-end;">
-                <button type="button" id="btn-ed-initial" class="btn btn-sm" data-i18n="ed_initial">Initial Setup</button>
+                <button type="button" id="btn-ed-initial" class="btn btn-sm" data-i18n="ed_initial">Starting setup</button>
               </div>
             </div>
-            <div class="row">
+            <div class="row-nowrap">
               <input id="ed-fen-output" type="text" style="flex:1;font-family:var(--font-mono);font-size:11.5px;">
-              <button type="button" id="btn-ed-clear" class="btn btn-sm btn-danger" data-i18n="ed_clear">Clear Board</button>
-              <button type="button" id="btn-ed-apply" class="btn btn-sm btn-primary" data-i18n="ed_apply_play">Play / Analyze This Position</button>
+              <button type="button" id="btn-ed-clear" class="btn btn-sm btn-danger" data-i18n="ed_clear">Clear board</button>
+              <button type="button" id="btn-ed-apply" class="btn btn-sm btn-primary" data-i18n="ed_apply_play">Send to board</button>
             </div>
           </div>
         </div>
 
-        <div class="card">
-          <div class="card-title"><span data-i18n="settings_title">Appearance, Audio &amp; Shortcuts</span></div>
+        <aside class="pane" style="border-left:1px solid var(--border);overflow-y:auto;">
+          <div class="pane-header"><span data-i18n="settings_title">Preferences</span></div>
+          <div class="pane-section">
+            <div class="col">
+              <label for="set-ui-theme" data-i18n="settings_ui_theme">Appearance</label>
+              <select id="set-ui-theme">
+                <option value="dark">Obsidian Graphite (Dark)</option>
+                <option value="light">Daylight Study (Light)</option>
+              </select>
+            </div>
 
-          <div class="col">
-            <label for="set-ui-theme" data-i18n="settings_ui_theme">UI Theme</label>
-            <select id="set-ui-theme">
-              <option value="dark">Dark (Studio)</option>
-              <option value="light">Light (Daylight)</option>
-            </select>
+            <div class="col">
+              <label for="set-board-theme" data-i18n="settings_board_theme">Board wood</label>
+              <select id="set-board-theme">
+                <option value="wood">Teak and Walnut</option>
+                <option value="slate">Slate</option>
+                <option value="emerald">Tournament Green</option>
+              </select>
+            </div>
+
+            <div class="col">
+              <label for="set-language" data-i18n="settings_language">Language</label>
+              <select id="set-language">
+                <option value="th">ไทย (Thai)</option>
+                <option value="en">English</option>
+              </select>
+            </div>
+
+            <label class="check-row">
+              <input id="set-sounds" type="checkbox" checked>
+              <span data-i18n="settings_sounds">Board sound effects</span>
+            </label>
+            <label class="check-row">
+              <input id="set-coords" type="checkbox" checked>
+              <span data-i18n="settings_coords">Square numbers (1–32)</span>
+            </label>
+            <label class="check-row">
+              <input id="set-arrows" type="checkbox" checked>
+              <span data-i18n="settings_arrows">Principal variation arrows</span>
+            </label>
+
+            <button type="button" id="btn-save-settings" class="btn btn-primary" data-i18n="settings_save">Save preferences</button>
           </div>
 
-          <div class="col">
-            <label for="set-board-theme" data-i18n="settings_board_theme">Board Theme</label>
-            <select id="set-board-theme">
-              <option value="wood">Classic Wood</option>
-              <option value="slate">Tournament Slate</option>
-              <option value="emerald">Emerald Tournament</option>
-            </select>
-          </div>
-
-          <div class="col">
-            <label for="set-language" data-i18n="settings_language">Language</label>
-            <select id="set-language">
-              <option value="th">ไทย (Thai)</option>
-              <option value="en">English</option>
-            </select>
-          </div>
-
-          <label class="row" style="cursor:pointer;">
-            <input id="set-sounds" type="checkbox" checked style="width:auto;">
-            <span data-i18n="settings_sounds">Board Sound Effects</span>
-          </label>
-          <label class="row" style="cursor:pointer;">
-            <input id="set-coords" type="checkbox" checked style="width:auto;">
-            <span data-i18n="settings_coords">Show 1–32 Coordinates</span>
-          </label>
-          <label class="row" style="cursor:pointer;">
-            <input id="set-arrows" type="checkbox" checked style="width:auto;">
-            <span data-i18n="settings_arrows">Show PV &amp; Capture Arrows</span>
-          </label>
-
-          <button type="button" id="btn-save-settings" class="btn btn-primary" data-i18n="settings_save">Save Preferences</button>
-
-          <div class="card" style="background:var(--bg-input);margin-top:8px;">
-            <div class="card-title"><span>Keyboard Shortcuts</span></div>
-            <div style="font-family:var(--font-mono);font-size:11.5px;color:var(--text-dim);display:grid;grid-template-columns:90px 1fr;gap:4px;">
-              <span>Ctrl+K</span><span>Command Palette</span>
-              <span>Left / Right</span><span>Prev / Next Ply</span>
-              <span>Home / End</span><span>Start / End of Game</span>
-              <span>F</span><span>Flip Board</span>
-              <span>H</span><span>Engine Hint</span>
+          <div class="pane-header"><span>Keyboard shortcuts</span></div>
+          <div class="pane-section">
+            <div class="shortcuts-grid">
+              <span class="kbd">Ctrl+K</span><span>Command palette</span>
+              <span class="kbd">Left / Right</span><span>Previous or next move</span>
+              <span class="kbd">Home / End</span><span>First or last position</span>
+              <span class="kbd">F</span><span>Flip board</span>
+              <span class="kbd">H</span><span>Request engine hint</span>
             </div>
           </div>
-        </div>
+        </aside>
       </div>
     </section>
   </main>
 
   <footer class="statusbar">
     <span id="status-message" data-i18n="ready">Ready</span>
-    <span id="status-right">MakhosArena v1.0 · Offline Desktop Studio</span>
+    <span id="status-right">MakhosArena</span>
   </footer>
 
   <!-- Command Palette Modal (Ctrl+K) -->
   <div id="cmd-palette-backdrop" class="modal-backdrop" hidden>
     <div class="cmd-modal" role="dialog" aria-modal="true" aria-label="Command Palette">
-      <input id="cmd-palette-input" type="text" placeholder="Type a command (e.g. Flip, New Game, Tournament, Engines, Theme)...">
+      <input id="cmd-palette-input" type="text" placeholder="Type a command">
       <div id="cmd-palette-list" class="cmd-list"></div>
     </div>
   </div>
@@ -740,13 +766,15 @@
   <!-- Engine Options Modal -->
   <div id="eng-opts-backdrop" class="modal-backdrop" hidden>
     <div class="cmd-modal" role="dialog" aria-modal="true" aria-label="Engine Options">
-      <div class="card-title">
-        <span id="eng-opts-title">Engine Options</span>
-        <button type="button" id="btn-eng-opts-close" class="btn btn-sm">✕</button>
+      <div class="pane-header" style="margin:-10px -10px 0 -10px;">
+        <span id="eng-opts-title">Engine options</span>
+        <button type="button" id="btn-eng-opts-close" class="btn btn-sm btn-icon" aria-label="Close">
+          <svg class="ico" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
       </div>
       <div id="eng-opts-body" class="col" style="max-height:320px;overflow-y:auto;"></div>
       <div class="row" style="justify-content:flex-end;">
-        <button type="button" id="btn-eng-opts-save" class="btn btn-primary btn-sm">Save Options</button>
+        <button type="button" id="btn-eng-opts-save" class="btn btn-primary btn-sm">Save options</button>
       </div>
     </div>
   </div>

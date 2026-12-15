@@ -1,6 +1,6 @@
 /**
  * MakhosArena Desktop GUI Controller (Pure ES2022, Zero External Dependencies).
- * Connects all 5 workspaces to ArenaServer REST + WebSocket `/ws`.
+ * Connects all 5 docked workspaces to ArenaServer REST + WebSocket `/ws`.
  */
 (function (global) {
   'use strict';
@@ -10,6 +10,9 @@
   const I18n = global.MakhosI18n;
 
   const $ = (id) => document.getElementById(id);
+
+  const ICON_PLAY = '<svg class="ico" viewBox="0 0 16 16"><path d="M5 3.2L12.5 8 5 12.8z" fill="currentColor" stroke="none"/></svg>';
+  const ICON_PAUSE = '<svg class="ico" viewBox="0 0 16 16"><path d="M4.5 3.2h2.6v9.6H4.5zM8.9 3.2h2.6v9.6H8.9z" fill="currentColor" stroke="none"/></svg>';
 
   const state = {
     ws: null,
@@ -26,7 +29,6 @@
       show_arrows: true,
     },
 
-    // Active game & replay timeline
     game: {
       rules_profile: 'project',
       start_fen: '',
@@ -40,15 +42,14 @@
       winner: null,
       reason: '',
       result: '*',
-      moves: [],        // [{ ply, player, notation, path, captures, promotes, comment, nag, eval_cp, time_ms, fen_after, board_after, turn_after, reversible_plies }]
-      states: [],       // snapshot at ply 0..N
+      moves: [],
+      states: [],
       viewPly: 0,
       black_name: 'Human',
       white_name: 'Human',
       tags: {},
     },
 
-    // Match loop / clock state
     match: {
       active: false,
       mode: 'human_engine',
@@ -67,16 +68,13 @@
       lastTickAt: null,
     },
 
-    // Dual-engine analysis state
     analysis: {
       1: { running: false, engine_id: '', lines: {}, meta: 'Idle' },
       2: { running: false, engine_id: '', lines: {}, meta: 'Idle' },
     },
 
-    // Console logs per engine
     consoleLogs: [],
 
-    // Database workspace
     db: {
       rawPgn: '',
       games: [],
@@ -85,12 +83,10 @@
       summary: null,
     },
 
-    // Tournament workspace
     tournaments: [],
     activeTournamentId: null,
     activeTournament: null,
 
-    // Board Editor state
     editor: {
       board: new Array(32).fill(EMPTY),
       turn: 'black',
@@ -98,7 +94,6 @@
       brush: BLACK_MAN,
     },
 
-    // Modal state
     editingEngineId: null,
   };
 
@@ -144,6 +139,13 @@
     return `${String(mins).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${tenths}`;
   }
 
+  function formatCompactInt(n) {
+    const v = Number(n) || 0;
+    if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
+    if (v >= 1_000) return `${(v / 1_000).toFixed(1)}k`;
+    return String(v);
+  }
+
   function countPieces(board) {
     let bm = 0, bk = 0, rm = 0, rk = 0;
     for (const p of board) {
@@ -179,9 +181,14 @@
   // Theme, Language & Workspace Switching
   // ---------------------------------------------------------------------------
   function applySettings() {
-    document.documentElement.setAttribute('data-theme', state.settings.ui_theme || 'dark');
+    const theme = state.settings.ui_theme || 'dark';
+    document.documentElement.setAttribute('data-theme', theme);
+    if ($('theme-ico-dark')) $('theme-ico-dark').hidden = theme === 'light';
+    if ($('theme-ico-light')) $('theme-ico-light').hidden = theme !== 'light';
+
     if (I18n && state.settings.language) {
       I18n.setLang(state.settings.language);
+      if ($('lang-label')) $('lang-label').textContent = state.settings.language.toUpperCase();
     }
     sfx.enabled = state.settings.sounds !== false;
     if (mainBoard) {
@@ -193,13 +200,13 @@
       editorBoard.setTheme(state.settings.board_theme || 'wood');
       editorBoard.setShowCoords(state.settings.show_coords !== false);
     }
-    // Sync form controls
-    if ($('set-ui-theme')) $('set-ui-theme').value = state.settings.ui_theme || 'dark';
+    if ($('set-ui-theme')) $('set-ui-theme').value = theme;
     if ($('set-board-theme')) $('set-board-theme').value = state.settings.board_theme || 'wood';
     if ($('set-language')) $('set-language').value = state.settings.language || 'th';
     if ($('set-sounds')) $('set-sounds').checked = state.settings.sounds !== false;
     if ($('set-coords')) $('set-coords').checked = state.settings.show_coords !== false;
     if ($('set-arrows')) $('set-arrows').checked = state.settings.show_arrows !== false;
+    renderCharts();
   }
 
   function switchWorkspace(ws) {
@@ -274,7 +281,7 @@
     } else if (type === 'tournament_update') {
       handleTournamentUpdate(msg);
     } else if (type === 'annotate_progress') {
-      setStatus(`Annotating ply ${msg.ply}/${msg.total}...`);
+      setStatus(`Annotating ply ${msg.ply} of ${msg.total}`);
     } else if (type === 'game_update' && msg.state) {
       applyServerGameState(msg.state);
     }
@@ -318,15 +325,14 @@
       lastMove: snap.last_move || null,
     });
 
-    // Player bars & piece counts
     const counts = countPieces(snap.board);
     const flipped = mainBoard.flipped;
     const blackName = state.game.black_name || playerLabel(state.match.black_player);
     const whiteName = state.game.white_name || playerLabel(state.match.white_player);
 
     const topIsBlack = flipped;
-    $('top-color-dot').textContent = topIsBlack ? '🔴' : '⚫';
-    $('bottom-color-dot').textContent = topIsBlack ? '⚫' : '🔴';
+    $('top-color-dot').className = `disc-swatch ${topIsBlack ? 'black' : 'red'}`;
+    $('bottom-color-dot').className = `disc-swatch ${topIsBlack ? 'red' : 'black'}`;
     $('top-player-name').textContent = topIsBlack ? blackName : whiteName;
     $('bottom-player-name').textContent = topIsBlack ? whiteName : blackName;
     $('top-piece-count').textContent = topIsBlack ? `${counts.bm}M ${counts.bk}K` : `${counts.rm}M ${counts.rk}K`;
@@ -337,29 +343,27 @@
 
     renderClocks();
 
-    // Status badge & game info
     const badge = $('game-status-badge');
     if (state.game.terminal) {
-      badge.textContent = `${state.game.result} (${state.game.reason || 'over'})`;
-      badge.className = 'badge warn';
+      badge.textContent = `${state.game.result}`;
+      badge.className = 'tag accent';
     } else if (state.match.thinking) {
-      badge.textContent = 'Thinking…';
-      badge.className = 'badge';
+      badge.textContent = 'Thinking';
+      badge.className = 'tag accent';
     } else {
-      badge.textContent = atLatest ? 'Live' : `Replay ${state.game.viewPly}/${state.game.moves.length}`;
-      badge.className = 'badge pass';
+      badge.textContent = atLatest ? 'Live' : `Ply ${state.game.viewPly}`;
+      badge.className = 'tag pass';
     }
 
     $('play-ply-counter').textContent = `Ply ${state.game.viewPly} / ${state.game.moves.length}`;
     $('play-info-summary').textContent =
-      `Turn: ${snap.turn === 'black' ? 'Black (1st)' : 'Red (2nd)'} · ` +
-      `B:${counts.bm + counts.bk} R:${counts.rm + counts.rk} · ` +
-      `Rev: ${snap.reversible_plies ?? 0} · Rules: ${state.game.rules_profile}`;
+      `${snap.turn === 'black' ? 'Black' : 'Red'} to move, ` +
+      `${counts.bm + counts.bk} vs ${counts.rm + counts.rk} pieces, ` +
+      `rev ${snap.reversible_plies ?? 0}, ${state.game.rules_profile}`;
 
-    // Legal & FEN tab
     $('play-fen-input').value = snap.fen || state.game.fen || '';
     $('position-metrics').textContent =
-      `Legal moves: ${(snap.legal_moves || []).length} | Reversible plies: ${snap.reversible_plies ?? 0} | Result: ${state.game.result}`;
+      `Legal: ${(snap.legal_moves || []).length} | Reversible: ${snap.reversible_plies ?? 0} | Result: ${state.game.result}`;
 
     const chipsEl = $('legal-moves-chips');
     chipsEl.innerHTML = '';
@@ -374,7 +378,6 @@
       chipsEl.appendChild(btn);
     }
 
-    // Move list & active comment input
     renderMoveList();
     renderCharts();
     syncCommentInputs();
@@ -397,22 +400,26 @@
       const row = document.createElement('div');
       row.className = 'move-row';
       const num = document.createElement('span');
-      num.style.color = 'var(--text-dim)';
+      num.className = 'move-num';
       num.textContent = `${Math.floor(i / 2) + 1}.`;
       row.appendChild(num);
 
       for (let j = 0; j < 2; j++) {
         const mv = moves[i + j];
         const cell = document.createElement('div');
+        cell.className = 'move-ply';
         if (mv) {
           const ply = i + j + 1;
-          cell.className = 'move-ply' + (state.game.viewPly === ply ? ' active' : '');
+          if (state.game.viewPly === ply) cell.classList.add('active');
           const nag = mv.nag ? ` ${mv.nag}` : '';
-          const ev = (mv.eval_cp !== null && mv.eval_cp !== undefined)
-            ? ` (${(mv.eval_cp / 100).toFixed(2)})`
+          const evText = (mv.eval_cp !== null && mv.eval_cp !== undefined)
+            ? `${mv.eval_cp >= 0 ? '+' : ''}${(mv.eval_cp / 100).toFixed(2)}`
             : '';
-          cell.innerHTML = `<span>${escapeHtml(mv.notation)}${escapeHtml(nag)}</span>` +
-            (mv.comment || ev ? `<span class="move-note">${escapeHtml((ev + ' ' + (mv.comment || '')).trim())}</span>` : '');
+          cell.innerHTML =
+            `<div class="move-ply-top"><span>${escapeHtml(mv.notation)}${escapeHtml(nag)}</span>` +
+            (evText ? `<span class="move-eval-col">${escapeHtml(evText)}</span>` : '') +
+            `</div>` +
+            (mv.comment ? `<span class="move-note">${escapeHtml(mv.comment)}</span>` : '');
           cell.addEventListener('click', () => jumpToPly(ply));
         }
         row.appendChild(cell);
@@ -430,6 +437,7 @@
   }
 
   function renderCharts() {
+    if (!$('eval-chart') || !$('time-chart')) return;
     const pts = state.game.moves.map((m, idx) => ({
       ply: idx + 1,
       notation: m.notation,
@@ -443,10 +451,19 @@
   }
 
   function setEvalBar(cpFirstMover, scoreText) {
-    const clamped = Math.max(-1000, Math.min(1000, Number(cpFirstMover) || 0));
+    const num = Number(cpFirstMover) || 0;
+    const clamped = Math.max(-1000, Math.min(1000, num));
     const pct = 50 + (clamped / 1000) * 46;
     $('eval-bar-fill').style.height = `${pct.toFixed(1)}%`;
-    $('eval-bar-label').textContent = scoreText || `${cpFirstMover >= 0 ? '+' : ''}${(cpFirstMover / 100).toFixed(2)}`;
+    const lbl = $('eval-bar-label');
+    if (lbl) {
+      let compact = scoreText;
+      if (!compact || /^[+-]?\d+\.\d\d$/.test(compact)) {
+        compact = `${num > 0 ? '+' : ''}${(num / 100).toFixed(1)}`;
+      }
+      lbl.textContent = compact;
+      lbl.classList.toggle('top-cap', num < 0);
+    }
   }
 
   function updateEvalBarFromCurrentPly() {
@@ -513,7 +530,7 @@
     if (state.match.autoplayTimer) {
       clearInterval(state.match.autoplayTimer);
       state.match.autoplayTimer = null;
-      $('btn-nav-autoplay').textContent = '▶';
+      $('btn-nav-autoplay').innerHTML = ICON_PLAY;
     }
   }
 
@@ -526,7 +543,7 @@
       state.game.viewPly = 0;
       renderMainGame();
     }
-    $('btn-nav-autoplay').textContent = '⏸';
+    $('btn-nav-autoplay').innerHTML = ICON_PAUSE;
     state.match.autoplayTimer = setInterval(() => {
       if (state.game.viewPly < state.game.states.length - 1) {
         state.game.viewPly++;
@@ -558,9 +575,9 @@
       });
       applyServerGameState(data, { resetTimeline: !data.states, restartAnalysis: true });
       mainBoard.setPvArrows([]);
-      setStatus(`New game ready (${rules_profile})`);
+      setStatus(`New game started (${rules_profile})`);
     } catch (err) {
-      setStatus(`New game error: ${err.message}`);
+      setStatus(`Failed to start new game: ${err.message}`);
     }
   }
 
@@ -578,20 +595,15 @@
         maybeTriggerEngineTurn();
       }
     } catch (err) {
-      setStatus(`Illegal move: ${err.message}`);
+      setStatus(`Move rejected: ${err.message}`);
     }
   }
 
   function playSoundForMove(mv, terminal) {
-    if (terminal) {
-      sfx.play('gameover');
-    } else if (mv && mv.promotes) {
-      sfx.play('promote');
-    } else if (mv && (mv.is_capture || (mv.captures && mv.captures.length > 0))) {
-      sfx.play('capture');
-    } else {
-      sfx.play('move');
-    }
+    if (terminal) sfx.play('gameover');
+    else if (mv && mv.promotes) sfx.play('promote');
+    else if (mv && (mv.is_capture || (mv.captures && mv.captures.length > 0))) sfx.play('capture');
+    else sfx.play('move');
   }
 
   function readMatchSettingsFromUI() {
@@ -655,7 +667,7 @@
 
     state.match.thinking = true;
     renderMainGame();
-    setStatus(`Engine ${playerLabel(ctrl)} thinking...`);
+    setStatus(`${playerLabel(ctrl)} calculating`);
 
     const payload = {
       engine_id: ctrl,
@@ -694,7 +706,7 @@
       state.match.thinking = false;
       state.match.active = false;
       renderMainGame();
-      setStatus(`Engine move failed: ${err.message}`);
+      setStatus(`Engine search failed: ${err.message}`);
     }
   }
 
@@ -702,10 +714,10 @@
     const engId = $('slot1-engine').value
       || (state.engines[0] && state.engines[0].id);
     if (!engId) {
-      setStatus('No engine registered for hint. Open Engines tab to discover.');
+      setStatus('Register or discover an engine in the Engines workspace first.');
       return;
     }
-    setStatus('Computing hint...');
+    setStatus('Calculating hint');
     try {
       const snap = getViewedSnapshot();
       const res = await api('POST', '/api/game/hint', {
@@ -714,11 +726,11 @@
         movetime_ms: Math.min(500, state.match.movetime_ms || 300),
       });
       if (res.path && res.path.length >= 2) {
-        mainBoard.setPvArrows([{ path: res.path, color: '#22c55e' }]);
+        mainBoard.setPvArrows([{ path: res.path, color: '#5b9a6f' }]);
       }
-      setStatus(`Hint (${playerLabel(engId)}): ${res.notation || res.bestmove} (eval ${res.score_text || '—'})`);
+      setStatus(`Hint (${playerLabel(engId)}): ${res.notation || res.bestmove} (${res.score_text || '0.00'})`);
     } catch (err) {
-      setStatus(`Hint error: ${err.message}`);
+      setStatus(`Hint failed: ${err.message}`);
     }
   }
 
@@ -727,9 +739,9 @@
     try {
       const data = await api('POST', '/api/game/undo', { steps: 1 });
       applyServerGameState(data, { restartAnalysis: true });
-      setStatus('Undid last move');
+      setStatus('Reverted last move');
     } catch (err) {
-      setStatus(`Undo error: ${err.message}`);
+      setStatus(`Undo failed: ${err.message}`);
     }
   }
 
@@ -739,9 +751,9 @@
       const data = await api('POST', '/api/game/resign', { side: state.game.turn });
       applyServerGameState(data);
       sfx.play('gameover');
-      setStatus(`Resigned: ${data.result}`);
+      setStatus(`Game resigned (${data.result})`);
     } catch (err) {
-      setStatus(`Resign error: ${err.message}`);
+      setStatus(`Resign failed: ${err.message}`);
     }
   }
 
@@ -751,9 +763,9 @@
       const data = await api('POST', '/api/game/adjudicate', { result: '1/2-1/2', reason: 'agreed draw' });
       applyServerGameState(data);
       sfx.play('gameover');
-      setStatus('Adjudicated 1/2-1/2');
+      setStatus('Game adjudicated 1/2-1/2');
     } catch (err) {
-      setStatus(`Adjudicate error: ${err.message}`);
+      setStatus(`Adjudication failed: ${err.message}`);
     }
   }
 
@@ -767,13 +779,13 @@
       });
       if (download) {
         downloadBlob(`makhos_game_${Date.now()}.pgn`, res.pgn);
-        setStatus('Downloaded .pgn');
+        setStatus('PGN downloaded');
       } else {
         await navigator.clipboard.writeText(res.pgn);
-        setStatus('Copied PGN to clipboard');
+        setStatus('PGN copied to clipboard');
       }
     } catch (err) {
-      setStatus(`PGN export error: ${err.message}`);
+      setStatus(`PGN export failed: ${err.message}`);
     }
   }
 
@@ -785,37 +797,37 @@
         comments: state.game.moves.map((m) => m.comment || ''),
         nags: state.game.moves.map((m) => m.nag || ''),
       });
-      setStatus(`Saved game to ${res.path}`);
+      setStatus(`Saved to ${res.path}`);
     } catch (err) {
-      setStatus(`Save error: ${err.message}`);
+      setStatus(`Save failed: ${err.message}`);
     }
   }
 
   function saveCurrentComment() {
     const idx = state.game.viewPly - 1;
     if (idx < 0 || !state.game.moves[idx]) {
-      setStatus('Select a played move first to attach a comment.');
+      setStatus('Select a played move in Notation first.');
       return;
     }
     state.game.moves[idx].comment = $('move-comment-input').value.trim();
     state.game.moves[idx].nag = $('move-nag-select').value;
     renderMoveList();
     renderCharts();
-    setStatus(`Updated annotation for ply ${idx + 1}`);
+    setStatus(`Saved note on ply ${idx + 1}`);
   }
 
   // ---------------------------------------------------------------------------
-  // Dual-Engine Live Analysis Dock
+  // Dual-Engine Live Analysis Dock (Tabular Readout)
   // ---------------------------------------------------------------------------
   async function startAnalysisSlot(slot) {
     const engId = $(`slot${slot}-engine`).value;
     if (!engId) {
-      setStatus(`Select an engine for Slot ${slot} first.`);
+      setStatus(`Choose an engine for Slot ${slot} first.`);
       return;
     }
     const multipv = Number($(`slot${slot}-multipv`).value) || 1;
     const snap = getViewedSnapshot();
-    state.analysis[slot] = { running: true, engine_id: engId, lines: {}, meta: 'Starting…' };
+    state.analysis[slot] = { running: true, engine_id: engId, lines: {}, meta: 'Starting analysis' };
     renderAnalysisSlot(slot);
     try {
       await api('POST', '/api/analysis/start', {
@@ -848,7 +860,7 @@
       await api('POST', '/api/analysis/clear-hash', { slot, engine_id: engId });
       setStatus(`Cleared hash for ${playerLabel(engId)}`);
     } catch (err) {
-      setStatus(`Clear hash error: ${err.message}`);
+      setStatus(`Clear hash failed: ${err.message}`);
     }
   }
 
@@ -866,18 +878,17 @@
     if (!s) return;
     const mpv = Number(msg.multipv) || 1;
     s.lines[mpv] = msg;
-    const nps = msg.nps ? `${(msg.nps / 1000).toFixed(1)} kNPS` : '—';
-    const nodes = msg.nodes ? `${msg.nodes.toLocaleString()} nodes` : '';
-    s.meta = `Depth ${msg.depth ?? '?'} · ${nps} ${nodes ? '· ' + nodes : ''}`;
+    const nps = msg.nps ? `${formatCompactInt(msg.nps)} nps` : '0 nps';
+    const nodes = msg.nodes ? `${formatCompactInt(msg.nodes)} nodes` : '';
+    s.meta = `Depth ${msg.depth ?? 0}  |  ${nps}${nodes ? '  |  ' + nodes : ''}`;
     renderAnalysisSlot(slot);
 
-    // Slot 1 MultiPV=1 updates Eval Bar + Board PV arrow
     if (slot === 1 && mpv === 1) {
       if (msg.eval_first_mover_cp !== null && msg.eval_first_mover_cp !== undefined) {
         setEvalBar(msg.eval_first_mover_cp, msg.score_text);
       }
       if (msg.pv_first_path && msg.pv_first_path.length >= 2) {
-        mainBoard.setPvArrows([{ path: msg.pv_first_path, color: '#38bdf8' }]);
+        mainBoard.setPvArrows([{ path: msg.pv_first_path, color: '#c89b3c' }]);
       }
     }
   }
@@ -894,9 +905,10 @@
       div.className = 'pv-line';
       const pvText = Array.isArray(info.pv) ? info.pv.join(' ') : (info.pv || '');
       div.innerHTML =
-        `<span>d${info.depth ?? '?'}</span>` +
+        `<span class="pv-depth">d${info.depth ?? 0}</span>` +
         `<span class="pv-score">${escapeHtml(info.score_text || '0.00')}</span>` +
-        `<span style="color:var(--text-dim);">${info.nps ? Math.round(info.nps / 1000) + 'k' : '—'}</span>` +
+        `<span class="pv-nps">${info.nps ? formatCompactInt(info.nps) : '—'}</span>` +
+        `<span class="pv-nodes">${info.nodes ? formatCompactInt(info.nodes) : '—'}</span>` +
         `<span class="pv-moves" title="${escapeHtml(pvText)}">${escapeHtml(pvText)}</span>`;
       box.appendChild(div);
     }
@@ -961,7 +973,7 @@
       renderEnginesTable();
       renderOverridesForm();
     } catch (err) {
-      setStatus(`Failed to load engines: ${err.message}`);
+      setStatus(`Could not load engines: ${err.message}`);
     }
   }
 
@@ -994,7 +1006,7 @@
       const sel = $(id);
       if (!sel) continue;
       const prev = sel.value;
-      sel.innerHTML = engOpts || '<option value="">— No engines —</option>';
+      sel.innerHTML = engOpts || '<option value="">No engines registered</option>';
       if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
       else if (id === 'slot2-engine' && state.engines.length > 1) sel.value = state.engines[1].id;
     }
@@ -1002,44 +1014,42 @@
     const consSel = $('console-engine-select');
     if (consSel) {
       const prev = consSel.value;
-      consSel.innerHTML = '<option value="">All Engines</option>' + engOpts;
+      consSel.innerHTML = '<option value="">All engines</option>' + engOpts;
       if (prev) consSel.value = prev;
     }
 
-    // Tournament participants checklist
     const cl = $('t-engine-checklist');
     if (cl) {
       cl.innerHTML = '';
       state.engines.forEach((e, idx) => {
         const lbl = document.createElement('label');
-        lbl.className = 'row';
-        lbl.style.cursor = 'pointer';
-        lbl.innerHTML = `<input type="checkbox" class="t-eng-check" value="${escapeHtml(e.id)}" ${idx < 2 ? 'checked' : ''} style="width:auto;">` +
-          `<span>${escapeHtml(e.name)} <span class="badge">${escapeHtml(e.protocol)}</span></span>`;
+        lbl.className = 'check-row';
+        lbl.innerHTML = `<input type="checkbox" class="t-eng-check" value="${escapeHtml(e.id)}" ${idx < 2 ? 'checked' : ''}>` +
+          `<span>${escapeHtml(e.name)} <span class="tag">${escapeHtml(e.protocol)}</span></span>`;
         cl.appendChild(lbl);
       });
     }
   }
 
   function renderEnginesTable() {
-    $('eng-count-badge').textContent = `${state.engines.length} engines`;
+    $('eng-count-badge').textContent = String(state.engines.length);
     const tbody = $('eng-table-body');
     tbody.innerHTML = '';
     for (const eng of state.engines) {
       const tr = document.createElement('tr');
       const cmdStr = [eng.command, ...(eng.args || [])].join(' ');
-      const verifiedBadge = eng.verified
-        ? '<span class="badge pass">Verified</span>'
-        : '<span class="badge">Ready</span>';
+      const verifiedTag = eng.verified
+        ? '<span class="tag pass">Verified</span>'
+        : '<span class="tag">Unverified</span>';
       tr.innerHTML = `
-        <td><strong>${escapeHtml(eng.name)}</strong><div style="font-size:10.5px;color:var(--text-dim);">${escapeHtml(eng.id)}</div></td>
-        <td><span class="badge">${escapeHtml(eng.protocol)}</span></td>
-        <td style="font-family:var(--font-mono);font-size:11px;max-width:260px;overflow:hidden;text-overflow:ellipsis;" title="${escapeHtml(cmdStr)}">${escapeHtml(cmdStr)}</td>
-        <td>${verifiedBadge}</td>
+        <td><strong>${escapeHtml(eng.name)}</strong><div style="font-size:10.5px;color:var(--ink-faint);font-family:var(--font-mono);">${escapeHtml(eng.id)}</div></td>
+        <td><span class="tag">${escapeHtml(eng.protocol)}</span></td>
+        <td style="font-family:var(--font-mono);font-size:11px;max-width:280px;overflow:hidden;text-overflow:ellipsis;" title="${escapeHtml(cmdStr)}">${escapeHtml(cmdStr)}</td>
+        <td>${verifiedTag}</td>
         <td>
           <div class="row">
             <button type="button" class="btn btn-sm" data-act="verify" data-id="${escapeHtml(eng.id)}">${escapeHtml(I18n.t('eng_verify'))}</button>
-            <button type="button" class="btn btn-sm" data-act="speedtest" data-id="${escapeHtml(eng.id)}">SpeedTest</button>
+            <button type="button" class="btn btn-sm" data-act="speedtest" data-id="${escapeHtml(eng.id)}">${escapeHtml(I18n.t('eng_speedtest'))}</button>
             <button type="button" class="btn btn-sm" data-act="options" data-id="${escapeHtml(eng.id)}">${escapeHtml(I18n.t('eng_options'))}</button>
             <button type="button" class="btn btn-sm btn-danger" data-act="delete" data-id="${escapeHtml(eng.id)}">${escapeHtml(I18n.t('eng_delete'))}</button>
           </div>
@@ -1061,7 +1071,7 @@
 
   async function handleEngineAction(act, id) {
     if (act === 'verify') {
-      logEngineAction(`Verifying ${id}...`);
+      logEngineAction(`Verifying ${id}`);
       try {
         const res = await api('POST', `/api/engines/${encodeURIComponent(id)}/verify`, {});
         logEngineAction(`VERIFY ${id}: ${res.ok ? 'PASS' : 'FAIL'} — ${res.summary || JSON.stringify(res)}`);
@@ -1070,10 +1080,10 @@
         logEngineAction(`VERIFY ${id} ERROR: ${err.message}`);
       }
     } else if (act === 'speedtest') {
-      logEngineAction(`Running FreedMark SpeedTest on ${id}...`);
+      logEngineAction(`Running FreedMark on ${id}`);
       try {
         const res = await api('POST', `/api/engines/${encodeURIComponent(id)}/speedtest`, { movetime_ms: 250 });
-        logEngineAction(`SPEEDTEST ${id}: ${res.nps ?? 0} NPS, depth ${res.depth ?? '?'}, nodes ${res.nodes ?? '?'} (${res.elapsed_ms ?? '?'} ms)`);
+        logEngineAction(`SPEEDTEST ${id}: ${res.nps ?? 0} NPS, depth ${res.depth ?? 0}, nodes ${res.nodes ?? 0} (${res.elapsed_ms ?? 0} ms)`);
       } catch (err) {
         logEngineAction(`SPEEDTEST ${id} ERROR: ${err.message}`);
       }
@@ -1082,10 +1092,10 @@
     } else if (act === 'delete') {
       try {
         await api('DELETE', `/api/engines/${encodeURIComponent(id)}`);
-        logEngineAction(`Deleted engine ${id}`);
+        logEngineAction(`Removed engine ${id}`);
         await loadEnginesAndOverrides();
       } catch (err) {
-        logEngineAction(`Delete error: ${err.message}`);
+        logEngineAction(`Remove failed: ${err.message}`);
       }
     }
   }
@@ -1097,9 +1107,8 @@
     $('eng-opts-title').textContent = `Options — ${eng.name}`;
     const body = $('eng-opts-body');
     body.innerHTML = '';
-    const opts = eng.options || {};
-    const keys = Object.keys(opts);
-    if (keys.length === 0) {
+    const opts = { ...(eng.options || {}) };
+    if (Object.keys(opts).length === 0) {
       opts.Hash = 64;
       opts.Threads = 1;
     }
@@ -1120,8 +1129,7 @@
     const eng = state.engines.find((e) => e.id === id);
     if (!eng) return;
     const newOpts = {};
-    const rows = $('eng-opts-body').querySelectorAll('.grid-2');
-    rows.forEach((row) => {
+    $('eng-opts-body').querySelectorAll('.grid-2').forEach((row) => {
       const k = row.querySelector('.opt-key').value.trim();
       const rawV = row.querySelector('.opt-val').value.trim();
       if (!k) return;
@@ -1136,18 +1144,19 @@
       await loadEnginesAndOverrides();
       setStatus(`Saved options for ${eng.name}`);
     } catch (err) {
-      setStatus(`Save options error: ${err.message}`);
+      setStatus(`Could not save options: ${err.message}`);
     }
   }
 
   async function discoverLocalEngines() {
-    logEngineAction('Scanning local workspace for Freed / MakHosFish / LiMakhos engines...');
+    logEngineAction('Scanning workspace for local engines');
     try {
       const res = await api('POST', '/api/engines/discover', {});
-      logEngineAction(`Discovered ${(res.discovered || []).length} engine(s): ${(res.discovered || []).map((e) => e.name).join(', ') || 'none'}`);
+      const names = (res.discovered || []).map((e) => e.name).join(', ') || 'none new';
+      logEngineAction(`Discovered ${(res.discovered || []).length} engine(s): ${names}`);
       await loadEnginesAndOverrides();
     } catch (err) {
-      logEngineAction(`Discover error: ${err.message}`);
+      logEngineAction(`Discovery failed: ${err.message}`);
     }
   }
 
@@ -1158,20 +1167,20 @@
     const argsRaw = $('eng-add-args').value.trim();
     const cwd = $('eng-add-cwd').value.trim();
     if (!name || !command) {
-      logEngineAction('Engine Name and Executable/Command are required.');
+      logEngineAction('Name and executable command are required.');
       return;
     }
     const args = argsRaw ? argsRaw.split(/\s+/) : [];
     try {
       const res = await api('POST', '/api/engines', { name, protocol, command, args, cwd });
-      logEngineAction(`Added engine: ${res.engine.name} (${res.engine.id})`);
+      logEngineAction(`Registered ${res.engine.name} (${res.engine.id})`);
       $('eng-add-name').value = '';
       $('eng-add-cmd').value = '';
       $('eng-add-args').value = '';
       $('eng-add-cwd').value = '';
       await loadEnginesAndOverrides();
     } catch (err) {
-      logEngineAction(`Add engine error: ${err.message}`);
+      logEngineAction(`Registration failed: ${err.message}`);
     }
   }
 
@@ -1186,9 +1195,9 @@
     try {
       const res = await api('PUT', '/api/overrides', payload);
       state.overrides = res.overrides;
-      setStatus('Saved Global Tournament Overrides');
+      setStatus('Saved global tournament overrides');
     } catch (err) {
-      setStatus(`Overrides error: ${err.message}`);
+      setStatus(`Could not save overrides: ${err.message}`);
     }
   }
 
@@ -1204,7 +1213,7 @@
         ? state.tournaments.map((t) =>
             `<option value="${escapeHtml(t.id)}">${escapeHtml(t.name)} [${escapeHtml(t.status)}] (${t.completed_games ?? 0}/${t.total_games ?? 0})</option>`
           ).join('')
-        : '<option value="">— No tournaments yet —</option>';
+        : '<option value="">No saved tournaments</option>';
       if (state.activeTournamentId) {
         sel.value = state.activeTournamentId;
         await loadTournamentDetail(state.activeTournamentId);
@@ -1214,7 +1223,7 @@
         await loadTournamentDetail(state.activeTournamentId);
       }
     } catch (err) {
-      setStatus(`Load tournaments error: ${err.message}`);
+      setStatus(`Could not load tournaments: ${err.message}`);
     }
   }
 
@@ -1226,7 +1235,7 @@
       state.activeTournament = res;
       renderTournamentView(res);
     } catch (err) {
-      setStatus(`Tournament detail error: ${err.message}`);
+      setStatus(`Could not load tournament detail: ${err.message}`);
     }
   }
 
@@ -1236,7 +1245,7 @@
     const checked = [...document.querySelectorAll('.t-eng-check:checked')].map((el) => el.value);
     const engineIds = [...new Set([heroId, ...checked].filter(Boolean))];
     if (engineIds.length < 2) {
-      setStatus('Select at least 2 engines to launch a tournament.');
+      setStatus('Select at least two engines to run a tournament.');
       return;
     }
     const payload = {
@@ -1265,9 +1274,9 @@
       state.activeTournament = res;
       renderTournamentView(res);
       await refreshTournaments();
-      setStatus(`Launched tournament ${res.name} (${res.id})`);
+      setStatus(`Started tournament ${res.name}`);
     } catch (err) {
-      setStatus(`Launch error: ${err.message}`);
+      setStatus(`Tournament launch failed: ${err.message}`);
     }
   }
 
@@ -1276,9 +1285,9 @@
     try {
       const res = await api('POST', `/api/tournaments/${encodeURIComponent(state.activeTournamentId)}/stop`, {});
       renderTournamentView(res);
-      setStatus('Tournament stop requested');
+      setStatus('Stopped tournament');
     } catch (err) {
-      setStatus(`Stop error: ${err.message}`);
+      setStatus(`Stop failed: ${err.message}`);
     }
   }
 
@@ -1289,7 +1298,7 @@
       renderTournamentView(res);
       setStatus('Resumed tournament');
     } catch (err) {
-      setStatus(`Resume error: ${err.message}`);
+      setStatus(`Resume failed: ${err.message}`);
     }
   }
 
@@ -1300,9 +1309,9 @@
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const content = await resp.text();
       downloadBlob(`${state.activeTournamentId}.${fmt}`, content);
-      setStatus(`Exported tournament .${fmt}`);
+      setStatus(`Exported ${fmt.toUpperCase()} report`);
     } catch (err) {
-      setStatus(`Export error: ${err.message}`);
+      setStatus(`Export failed: ${err.message}`);
     }
   }
 
@@ -1320,13 +1329,12 @@
     if (!t) return;
     const badge = $('t-status-badge');
     badge.textContent = t.status || 'idle';
-    badge.className = 'badge ' + (t.status === 'completed' ? 'pass' : t.status === 'running' ? 'warn' : '');
+    badge.className = 'tag ' + (t.status === 'completed' ? 'pass' : t.status === 'running' ? 'accent' : '');
 
     const total = t.total_games ?? 0;
     const done = t.completed_games ?? (t.games ? t.games.length : 0);
-    $('t-progress-text').textContent = `${done} / ${total} games`;
+    $('t-progress-text').textContent = `${done} / ${total}`;
 
-    // Standings table
     const sb = $('t-standings-body');
     sb.innerHTML = '';
     const rows = (t.crosstable && t.crosstable.standings) || t.standings || [];
@@ -1346,18 +1354,19 @@
       sb.appendChild(tr);
     });
 
-    // Pentanomial & SPRT monitor
     const stats = t.match_stats || {};
     const sprt = t.sprt || {};
     const penta = stats.penta || sprt.penta || [0, 0, 0, 0, 0];
-    const eloVal = stats.elo !== undefined && stats.elo !== null ? `${Number(stats.elo).toFixed(1)} ± ${Number(stats.elo_error || 0).toFixed(1)}` : '—';
+    const eloVal = stats.elo !== undefined && stats.elo !== null
+      ? `${Number(stats.elo).toFixed(1)} +/- ${Number(stats.elo_error || 0).toFixed(1)}`
+      : '—';
     const llr = sprt.llr !== undefined ? Number(sprt.llr).toFixed(3) : '—';
     const lb = sprt.lower_bound !== undefined ? Number(sprt.lower_bound).toFixed(2) : '-2.94';
     const ub = sprt.upper_bound !== undefined ? Number(sprt.upper_bound).toFixed(2) : '+2.94';
-    $('t-penta-summary').textContent = `Penta [LL,LD,DD/WL,WD,WW]: [${penta.join(', ')}] | Elo: ${eloVal} | LLR: ${llr} (${lb} .. ${ub})`;
+    $('t-penta-summary').textContent = `Pentanomial [LL, LD, DD/WL, WD, WW]: [${penta.join(', ')}]  |  Elo: ${eloVal}  |  LLR: ${llr} (${lb} .. ${ub})`;
     const sprtBadge = $('t-sprt-status');
     sprtBadge.textContent = sprt.status || '—';
-    sprtBadge.className = 'badge ' + (sprt.status === 'H1' ? 'pass' : sprt.status === 'H0' ? 'fail' : '');
+    sprtBadge.className = 'tag ' + (sprt.status === 'H1' ? 'pass' : sprt.status === 'H0' ? 'fail' : '');
 
     if (sprt.llr !== undefined && sprt.lower_bound !== undefined && sprt.upper_bound !== undefined) {
       const span = Math.max(0.001, sprt.upper_bound - sprt.lower_bound);
@@ -1365,7 +1374,6 @@
       $('t-llr-fill').style.width = `${(frac * 100).toFixed(1)}%`;
     }
 
-    // Recent games
     const gb = $('t-games-body');
     gb.innerHTML = '';
     const games = (t.games || []).slice(-100).reverse();
@@ -1393,16 +1401,16 @@
       const files = res.files || [];
       sel.innerHTML = files.length
         ? files.map((f) => `<option value="${escapeHtml(f.path)}">${escapeHtml(f.label)} (${f.size_kb} KB)</option>`).join('')
-        : '<option value="">— No local .pgn files found —</option>';
+        : '<option value="">No local PGN files found</option>';
     } catch (_) {}
   }
 
   async function parseDatabasePgn(pgnText, sourceLabel) {
     if (!pgnText || !pgnText.trim()) {
-      setStatus('PGN text is empty.');
+      setStatus('Paste or open a PGN file first.');
       return;
     }
-    setStatus(`Parsing PGN (${sourceLabel || 'input'})...`);
+    setStatus(`Parsing ${sourceLabel || 'PGN'}`);
     try {
       const res = await api('POST', '/api/pgn/parse', { pgn: pgnText });
       state.db.rawPgn = pgnText;
@@ -1410,7 +1418,7 @@
       state.db.summary = res.summary || null;
       state.db.selectedIndex = state.db.games.length > 0 ? 0 : -1;
       applyDatabaseFilter();
-      setStatus(`Loaded ${state.db.games.length} game(s) from ${sourceLabel || 'PGN'}`);
+      setStatus(`Loaded ${state.db.games.length} game(s)`);
     } catch (err) {
       setStatus(`PGN parse failed: ${err.message}`);
     }
@@ -1419,7 +1427,7 @@
   async function loadSelectedLocalPgn() {
     const path = $('db-local-select').value;
     if (!path) return;
-    setStatus(`Loading ${path}...`);
+    setStatus(`Loading ${path}`);
     try {
       const res = await api('POST', '/api/pgn/load-local', { path });
       state.db.rawPgn = res.pgn || '';
@@ -1427,9 +1435,9 @@
       state.db.summary = res.summary || null;
       state.db.selectedIndex = state.db.games.length > 0 ? 0 : -1;
       applyDatabaseFilter();
-      setStatus(`Loaded ${state.db.games.length} game(s) from ${path}`);
+      setStatus(`Loaded ${state.db.games.length} game(s)`);
     } catch (err) {
-      setStatus(`Load local PGN error: ${err.message}`);
+      setStatus(`Could not load local PGN: ${err.message}`);
     }
   }
 
@@ -1453,10 +1461,10 @@
     if (summary && summary.standings && summary.standings.length > 0) {
       const top = summary.standings.map((s) =>
         `${s.player}: ${s.wins}W-${s.draws}D-${s.losses}L (${Number(s.score_pct).toFixed(2)}%)`
-      ).join('  |  ');
-      banner.textContent = `Games: ${state.db.filtered.length}/${state.db.games.length}  ·  ${top}`;
+      ).join('   |   ');
+      banner.textContent = `Showing ${state.db.filtered.length} / ${state.db.games.length} games   |   ${top}`;
     } else {
-      banner.textContent = `Loaded ${state.db.filtered.length}/${state.db.games.length} games`;
+      banner.textContent = `Showing ${state.db.filtered.length} / ${state.db.games.length} games`;
     }
 
     const tbody = $('db-games-body');
@@ -1486,7 +1494,7 @@
   async function openDatabaseGameInPlay(gameIndex) {
     const idx = gameIndex !== undefined ? gameIndex : state.db.selectedIndex;
     if (idx < 0 || !state.db.rawPgn) {
-      setStatus('Select a game in the table first.');
+      setStatus('Select a game row first.');
       return;
     }
     try {
@@ -1498,7 +1506,7 @@
       switchWorkspace('play');
       setStatus(`Opened Game #${idx + 1}: ${res.black_name} vs ${res.white_name} (${res.result})`);
     } catch (err) {
-      setStatus(`Open game error: ${err.message}`);
+      setStatus(`Could not open game: ${err.message}`);
     }
   }
 
@@ -1510,11 +1518,11 @@
       return;
     }
     if (!engId) {
-      setStatus('No engine selected for auto-annotation.');
+      setStatus('Select an engine for annotation first.');
       return;
     }
     const movetime_ms = Math.max(20, Number($('db-annotate-ms').value) || 80);
-    setStatus(`Auto-annotating Game #${idx + 1} with ${playerLabel(engId)}...`);
+    setStatus(`Annotating Game #${idx + 1} with ${playerLabel(engId)}`);
     try {
       const res = await api('POST', '/api/pgn/annotate', {
         pgn: state.db.rawPgn,
@@ -1531,9 +1539,9 @@
       }
       switchWorkspace('play');
       switchRightTab('charts');
-      setStatus(`Annotated Game #${idx + 1}: ${res.accuracy_summary || 'Done'}`);
+      setStatus(`Annotated Game #${idx + 1}`);
     } catch (err) {
-      setStatus(`Auto-annotate error: ${err.message}`);
+      setStatus(`Auto-annotation failed: ${err.message}`);
     }
   }
 
@@ -1542,7 +1550,7 @@
     const texts = state.db.filtered.map((g) => g.pgn).filter(Boolean);
     if (texts.length) {
       downloadBlob(`makhos_filtered_${texts.length}g.pgn`, texts.join('\n\n') + '\n');
-      setStatus(`Exported ${texts.length} filtered games`);
+      setStatus(`Exported ${texts.length} games`);
     } else if (state.db.rawPgn) {
       downloadBlob('makhos_database.pgn', state.db.rawPgn);
       setStatus('Exported PGN database');
@@ -1598,11 +1606,11 @@
       });
       $('ed-fen-output').value = res.fen || '';
       const b = $('ed-validity-badge');
-      b.textContent = res.valid ? `Valid (${res.legal_count} moves)` : (res.error || 'Invalid');
-      b.className = 'badge ' + (res.valid ? 'pass' : 'fail');
+      b.textContent = res.valid ? `Valid (${res.legal_count} legal)` : (res.error || 'Invalid');
+      b.className = 'tag ' + (res.valid ? 'pass' : 'fail');
     } catch (err) {
       $('ed-validity-badge').textContent = err.message;
-      $('ed-validity-badge').className = 'badge fail';
+      $('ed-validity-badge').className = 'tag fail';
     }
   }
 
@@ -1617,10 +1625,16 @@
     try {
       const res = await api('GET', '/api/settings');
       if (res.settings) Object.assign(state.settings, res.settings);
-      applySettings();
-    } catch (_) {
-      applySettings();
+    } catch (_) {}
+    // Allow URL query overrides (e.g. ?theme=light&lang=en&ws=database)
+    const params = new URLSearchParams(location.search);
+    if (params.get('theme') === 'light' || params.get('theme') === 'dark') {
+      state.settings.ui_theme = params.get('theme');
     }
+    if (params.get('lang') === 'en' || params.get('lang') === 'th') {
+      state.settings.language = params.get('lang');
+    }
+    applySettings();
   }
 
   async function saveSettingsToServer() {
@@ -1635,9 +1649,9 @@
     applySettings();
     try {
       await api('PUT', '/api/settings', state.settings);
-      setStatus('Saved Arena preferences');
+      setStatus('Saved preferences');
     } catch (err) {
-      setStatus(`Save settings error: ${err.message}`);
+      setStatus(`Could not save preferences: ${err.message}`);
     }
   }
 
@@ -1645,20 +1659,20 @@
   // Command Palette (Ctrl+K)
   // ---------------------------------------------------------------------------
   const COMMANDS = [
-    { label: 'New Game', kbd: '', run: () => { switchWorkspace('play'); startNewGame(); } },
-    { label: 'Flip Board', kbd: 'F', run: () => { mainBoard.setFlipped(!mainBoard.flipped); renderMainGame(); } },
-    { label: 'Request Engine Hint', kbd: 'H', run: () => requestHint() },
-    { label: 'Start Dual Analysis (Engine 1)', kbd: '', run: () => startAnalysisSlot(1) },
-    { label: 'Stop All Analysis', kbd: '', run: () => { stopAnalysisSlot(1); stopAnalysisSlot(2); } },
-    { label: 'Workspace: Play & Analyze', kbd: '1', run: () => switchWorkspace('play') },
-    { label: 'Workspace: Tournament / SPRT', kbd: '2', run: () => switchWorkspace('tournament') },
-    { label: 'Workspace: PGN Database', kbd: '3', run: () => switchWorkspace('database') },
-    { label: 'Workspace: Engine Manager', kbd: '4', run: () => switchWorkspace('engines') },
-    { label: 'Workspace: Board Editor & Settings', kbd: '5', run: () => switchWorkspace('editor') },
-    { label: 'Auto-Discover Local Engines', kbd: '', run: () => { switchWorkspace('engines'); discoverLocalEngines(); } },
-    { label: 'Toggle Dark / Light Theme', kbd: '', run: () => toggleTheme() },
-    { label: 'Toggle Language (TH / EN)', kbd: '', run: () => toggleLanguage() },
-    { label: 'Download Current Game (.pgn)', kbd: '', run: () => exportCurrentPgn(true) },
+    { label: 'New game', kbd: '', run: () => { switchWorkspace('play'); startNewGame(); } },
+    { label: 'Flip board', kbd: 'F', run: () => { mainBoard.setFlipped(!mainBoard.flipped); renderMainGame(); } },
+    { label: 'Request engine hint', kbd: 'H', run: () => requestHint() },
+    { label: 'Start analysis (Slot 1)', kbd: '', run: () => startAnalysisSlot(1) },
+    { label: 'Stop all analysis', kbd: '', run: () => { stopAnalysisSlot(1); stopAnalysisSlot(2); } },
+    { label: 'Open Play & Analyze', kbd: '1', run: () => switchWorkspace('play') },
+    { label: 'Open Tournament', kbd: '2', run: () => switchWorkspace('tournament') },
+    { label: 'Open PGN Database', kbd: '3', run: () => switchWorkspace('database') },
+    { label: 'Open Engines', kbd: '4', run: () => switchWorkspace('engines') },
+    { label: 'Open Board Editor', kbd: '5', run: () => switchWorkspace('editor') },
+    { label: 'Discover local engines', kbd: '', run: () => { switchWorkspace('engines'); discoverLocalEngines(); } },
+    { label: 'Toggle dark or light appearance', kbd: '', run: () => toggleTheme() },
+    { label: 'Switch language (TH / EN)', kbd: '', run: () => toggleLanguage() },
+    { label: 'Download current game PGN', kbd: '', run: () => exportCurrentPgn(true) },
   ];
 
   function openCommandPalette() {
@@ -1716,7 +1730,6 @@
     $('btn-theme-toggle').addEventListener('click', toggleTheme);
     $('btn-cmd-palette').addEventListener('click', openCommandPalette);
 
-    // Match setup & controls
     $('play-tc-mode').addEventListener('change', () => {
       const m = $('play-tc-mode').value;
       $('tc-movetime-row').hidden = m !== 'movetime';
@@ -1730,7 +1743,6 @@
     $('btn-copy-pgn').addEventListener('click', () => exportCurrentPgn(false));
     $('btn-download-pgn').addEventListener('click', () => exportCurrentPgn(true));
 
-    // Transport bar
     $('btn-nav-start').addEventListener('click', () => jumpToPly(0));
     $('btn-nav-prev').addEventListener('click', () => jumpToPly(state.game.viewPly - 1));
     $('btn-nav-autoplay').addEventListener('click', toggleAutoplay);
@@ -1745,11 +1757,10 @@
     $('btn-resign').addEventListener('click', resignGame);
     $('btn-adjudicate').addEventListener('click', adjudicateDraw);
 
-    // Right tabs
     $('btn-save-comment').addEventListener('click', saveCurrentComment);
     $('btn-copy-fen').addEventListener('click', async () => {
       await navigator.clipboard.writeText($('play-fen-input').value);
-      setStatus('Copied FEN');
+      setStatus('FEN copied to clipboard');
     });
     $('btn-load-fen').addEventListener('click', () => startNewGame($('play-fen-input').value.trim()));
     $('console-engine-select').addEventListener('change', renderConsoleLogs);
@@ -1760,7 +1771,6 @@
       if (e.key === 'Enter') sendConsoleCommand();
     });
 
-    // Dual-Engine Analysis
     $('btn-slot1-start').addEventListener('click', () => startAnalysisSlot(1));
     $('btn-slot1-stop').addEventListener('click', () => stopAnalysisSlot(1));
     $('btn-slot1-clear').addEventListener('click', () => clearHashSlot(1));
@@ -1768,7 +1778,6 @@
     $('btn-slot2-stop').addEventListener('click', () => stopAnalysisSlot(2));
     $('btn-slot2-clear').addEventListener('click', () => clearHashSlot(2));
 
-    // Tournament Studio
     $('t-format').addEventListener('change', () => {
       $('t-sprt-params').hidden = $('t-format').value !== 'sprt';
     });
@@ -1781,7 +1790,6 @@
     $('btn-t-export-md').addEventListener('click', () => exportTournament('md'));
     $('btn-t-export-csv').addEventListener('click', () => exportTournament('csv'));
 
-    // PGN Database
     $('btn-db-upload').addEventListener('click', () => $('db-file-input').click());
     $('db-file-input').addEventListener('change', async (e) => {
       const file = e.target.files && e.target.files[0];
@@ -1791,7 +1799,7 @@
       await parseDatabasePgn(text, file.name);
       e.target.value = '';
     });
-    $('btn-db-parse-paste').addEventListener('click', () => parseDatabasePgn($('db-paste-input').value, 'pasted'));
+    $('btn-db-parse-paste').addEventListener('click', () => parseDatabasePgn($('db-paste-input').value, 'pasted PGN'));
     $('btn-db-load-local').addEventListener('click', loadSelectedLocalPgn);
     $('db-search-input').addEventListener('input', applyDatabaseFilter);
     $('db-result-filter').addEventListener('change', applyDatabaseFilter);
@@ -1799,14 +1807,12 @@
     $('btn-db-annotate').addEventListener('click', autoAnnotateSelectedGame);
     $('btn-db-export').addEventListener('click', exportFilteredDatabasePgn);
 
-    // Engine Manager
     $('btn-eng-discover').addEventListener('click', discoverLocalEngines);
     $('btn-eng-add').addEventListener('click', addEngineFromForm);
     $('btn-eng-save-overrides').addEventListener('click', saveOverrides);
     $('btn-eng-opts-close').addEventListener('click', () => { $('eng-opts-backdrop').hidden = true; });
     $('btn-eng-opts-save').addEventListener('click', saveEngineOptionsModal);
 
-    // Board Editor & Settings
     $('ed-palette').querySelectorAll('.pal-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         $('ed-palette').querySelectorAll('.pal-btn').forEach((b) => b.classList.remove('active'));
@@ -1827,7 +1833,6 @@
     $('btn-ed-apply').addEventListener('click', applyEditorPositionToPlay);
     $('btn-save-settings').addEventListener('click', saveSettingsToServer);
 
-    // Command Palette Modal
     $('cmd-palette-backdrop').addEventListener('click', (e) => {
       if (e.target === $('cmd-palette-backdrop')) closeCommandPalette();
     });
@@ -1840,7 +1845,6 @@
       }
     });
 
-    // Global Keyboard Shortcuts
     global.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -1874,7 +1878,16 @@
     await loadEnginesAndOverrides();
     await startNewGame();
     connectWebSocket();
-    refreshLocalPgnList();
+    await refreshLocalPgnList();
+
+    const params = new URLSearchParams(location.search);
+    const reqWs = params.get('ws');
+    if (reqWs && ['play', 'tournament', 'database', 'engines', 'editor'].includes(reqWs)) {
+      switchWorkspace(reqWs);
+      if (reqWs === 'database' && params.get('autoload') === '1') {
+        await loadSelectedLocalPgn();
+      }
+    }
   }
 
   document.addEventListener('DOMContentLoaded', init);

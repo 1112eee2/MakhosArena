@@ -1,11 +1,10 @@
 /**
- * MakhosArena Vector SVG 8x8 Board + Multi-Capture Diamond Chooser + Web Audio SFX.
+ * MakhosArena Handcrafted Vector SVG 8x8 Thai Makhos Board.
  *
- * Coordinate convention matches makhos_arena.core (100% parity with Freed makhos.core):
- * - 32 playable dark squares indexed 0..31 (1..32 in notation):
- *     row = Math.floor(sq / 4), col = (sq % 4) * 2 + (row % 2 === 0 ? 1 : 0)
- * - BLACK (2) = first mover (starts rows 6..7 / squares 25..32, drawn crimson/red by Thai convention)
- * - RED (1)   = second mover (starts rows 0..1 / squares 1..8, drawn obsidian/dark)
+ * Tactile Teak/Walnut board with lathe-turned concentric hardwood discs:
+ * - BLACK (2) = First mover (rows 6..7 / squares 25..32), Ebony Black discs
+ * - RED   (1) = Second mover (rows 0..1 / squares 1..8), Cinnabar Red discs
+ * - Kings (ฮอส) carry a finely engraved burnished-brass double ring & center emblem.
  */
 (function (global) {
   'use strict';
@@ -18,9 +17,27 @@
   const BLACK_KING = 4;
 
   const BOARD_THEMES = {
-    wood: { light: '#eadcc3', dark: '#6d4c2f', border: '#3a2514', coord: 'rgba(255,248,230,0.62)' },
-    slate: { light: '#cbd5e1', dark: '#334155', border: '#1e293b', coord: 'rgba(241,245,249,0.58)' },
-    emerald: { light: '#ebecd0', dark: '#4d7c4f', border: '#274429', coord: 'rgba(255,255,255,0.62)' },
+    wood: {
+      light: '#e2d0b3',
+      dark: '#7c5534',
+      border: '#342316',
+      innerFrame: '#543922',
+      coord: 'rgba(246, 236, 218, 0.56)',
+    },
+    slate: {
+      light: '#c9c6be',
+      dark: '#52565c',
+      border: '#25272a',
+      innerFrame: '#3c3f44',
+      coord: 'rgba(236, 232, 225, 0.52)',
+    },
+    emerald: {
+      light: '#dfdfd0',
+      dark: '#4a6b52',
+      border: '#223326',
+      innerFrame: '#36503c',
+      coord: 'rgba(242, 240, 230, 0.55)',
+    },
   };
 
   function indexToCoord(sq) {
@@ -65,38 +82,37 @@
 
       if (kind === 'capture') {
         osc.type = 'triangle';
-        osc.frequency.setValueAtTime(240, now);
-        osc.frequency.exponentialRampToValueAtTime(95, now + 0.11);
-        gain.gain.setValueAtTime(0.22, now);
+        osc.frequency.setValueAtTime(220, now);
+        osc.frequency.exponentialRampToValueAtTime(86, now + 0.11);
+        gain.gain.setValueAtTime(0.2, now);
         gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
         osc.start(now);
         osc.stop(now + 0.13);
       } else if (kind === 'promote') {
         osc.type = 'sine';
-        osc.frequency.setValueAtTime(523.25, now);
-        osc.frequency.setValueAtTime(659.25, now + 0.07);
-        osc.frequency.setValueAtTime(783.99, now + 0.14);
-        gain.gain.setValueAtTime(0.16, now);
+        osc.frequency.setValueAtTime(440, now);
+        osc.frequency.setValueAtTime(554.37, now + 0.07);
+        osc.frequency.setValueAtTime(659.25, now + 0.14);
+        gain.gain.setValueAtTime(0.14, now);
         gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
         osc.start(now);
         osc.stop(now + 0.29);
       } else if (kind === 'gameover') {
         osc.type = 'sine';
-        osc.frequency.setValueAtTime(392, now);
-        osc.frequency.setValueAtTime(523.25, now + 0.11);
-        gain.gain.setValueAtTime(0.16, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+        osc.frequency.setValueAtTime(349.23, now);
+        osc.frequency.setValueAtTime(440, now + 0.11);
+        gain.gain.setValueAtTime(0.14, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
         osc.start(now);
-        osc.stop(now + 0.36);
+        osc.stop(now + 0.35);
       } else {
-        // Crisp wood knock for quiet move
         osc.type = 'sine';
-        osc.frequency.setValueAtTime(190, now);
-        osc.frequency.exponentialRampToValueAtTime(72, now + 0.065);
-        gain.gain.setValueAtTime(0.18, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
+        osc.frequency.setValueAtTime(175, now);
+        osc.frequency.exponentialRampToValueAtTime(68, now + 0.06);
+        gain.gain.setValueAtTime(0.17, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.068);
         osc.start(now);
-        osc.stop(now + 0.08);
+        osc.stop(now + 0.075);
       }
     }
   }
@@ -125,12 +141,13 @@
       this.turn = 'black';
       this.legalMoves = [];
       this.selectedSq = null;
-      this.lastMove = null; // { path: [...] } or { start, end }
-      this.pvArrows = [];   // [{ path: [...], color: '#38bdf8' }]
-      this.pendingChoices = null; // diamond multi-capture disambiguation
+      this.lastMove = null;
+      this.pvArrows = [];
+      this.pendingChoices = null;
 
       this._dragSq = null;
       this._dragGhost = null;
+      this._uid = `mb-${Math.random().toString(36).slice(2, 8)}`;
       this._buildShell();
     }
 
@@ -145,30 +162,45 @@
         'aria-label': 'Thai Makhos 8x8 Board',
       });
 
-      // Shared piece gradients & arrow markers
+      const u = this._uid;
       const defs = svgEl('defs');
       defs.innerHTML = `
-        <radialGradient id="grad-red-piece" cx="35%" cy="30%" r="68%">
-          <stop offset="0%" stop-color="#ff8686"/>
-          <stop offset="48%" stop-color="#dc2626"/>
-          <stop offset="100%" stop-color="#7f1d1d"/>
+        <radialGradient id="${u}-ebony-body" cx="36%" cy="28%" r="72%">
+          <stop offset="0%" stop-color="#4b453e"/>
+          <stop offset="38%" stop-color="#262320"/>
+          <stop offset="82%" stop-color="#141210"/>
+          <stop offset="100%" stop-color="#0b0a09"/>
         </radialGradient>
-        <radialGradient id="grad-dark-piece" cx="35%" cy="30%" r="68%">
-          <stop offset="0%" stop-color="#64748b"/>
-          <stop offset="48%" stop-color="#1e293b"/>
-          <stop offset="100%" stop-color="#020617"/>
+        <radialGradient id="${u}-ebony-well" cx="55%" cy="62%" r="65%">
+          <stop offset="0%" stop-color="#2f2b27"/>
+          <stop offset="100%" stop-color="#131110"/>
         </radialGradient>
-        <filter id="piece-shadow" x="-15%" y="-15%" width="130%" height="135%">
-          <feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#000" flood-opacity="0.45"/>
+        <radialGradient id="${u}-cinnabar-body" cx="36%" cy="28%" r="72%">
+          <stop offset="0%" stop-color="#de6856"/>
+          <stop offset="40%" stop-color="#b43b2f"/>
+          <stop offset="84%" stop-color="#7c2219"/>
+          <stop offset="100%" stop-color="#53140e"/>
+        </radialGradient>
+        <radialGradient id="${u}-cinnabar-well" cx="55%" cy="62%" r="65%">
+          <stop offset="0%" stop-color="#c3493a"/>
+          <stop offset="100%" stop-color="#7c2017"/>
+        </radialGradient>
+        <linearGradient id="${u}-brass" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#ebd08f"/>
+          <stop offset="50%" stop-color="#c89b3c"/>
+          <stop offset="100%" stop-color="#8b651c"/>
+        </linearGradient>
+        <filter id="${u}-piece-shadow" x="-14%" y="-12%" width="128%" height="132%">
+          <feDropShadow dx="0" dy="3.5" stdDeviation="3.2" flood-color="#0a0806" flood-opacity="0.52"/>
         </filter>
-        <marker id="arrow-cyan" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
-          <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+        <marker id="${u}-arrow-brass" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5.2" markerHeight="5.2" orient="auto-start-reverse">
+          <path d="M 0 1.2 L 10 5 L 0 8.8 z" fill="#c89b3c"/>
         </marker>
-        <marker id="arrow-amber" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
-          <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b"/>
+        <marker id="${u}-arrow-sage" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5.2" markerHeight="5.2" orient="auto-start-reverse">
+          <path d="M 0 1.2 L 10 5 L 0 8.8 z" fill="#5b9a6f"/>
         </marker>
-        <marker id="arrow-green" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
-          <path d="M 0 1 L 10 5 L 0 9 z" fill="#22c55e"/>
+        <marker id="${u}-arrow-rust" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5.2" markerHeight="5.2" orient="auto-start-reverse">
+          <path d="M 0 1.2 L 10 5 L 0 8.8 z" fill="#c2544a"/>
         </marker>
       `;
       this.svg.appendChild(defs);
@@ -283,7 +315,7 @@
       this.chooserEl.innerHTML = '';
       const title = document.createElement('div');
       title.className = 'diamond-title';
-      title.textContent = global.MakhosI18n ? global.MakhosI18n.t('diamond_choose') : 'Choose capture chain:';
+      title.textContent = global.MakhosI18n ? global.MakhosI18n.t('diamond_choose') : 'Select capture path:';
       this.chooserEl.appendChild(title);
 
       moves.forEach((mv) => {
@@ -316,7 +348,6 @@
         return true;
       }
       if (matches.length > 1) {
-        // Diamond multi-capture disambiguation!
         this._showDiamondChooser(matches);
         this.render();
         return true;
@@ -359,7 +390,7 @@
       const rect = this.svg.getBoundingClientRect();
       const x = ((clientX - rect.left) / rect.width) * 800;
       const y = ((clientY - rect.top) / rect.height) * 800;
-      this._dragGhost = this._createPieceGroup(piece, x, y, 1.08);
+      this._dragGhost = this._createPieceGroup(piece, x, y, 1.07);
       this._dragGhost.style.pointerEvents = 'none';
       this.layerDrag.appendChild(this._dragGhost);
     }
@@ -370,7 +401,7 @@
       if (!rect.width || !rect.height) return;
       const x = ((e.clientX - rect.left) / rect.width) * 800;
       const y = ((e.clientY - rect.top) / rect.height) * 800;
-      this._dragGhost.setAttribute('transform', `translate(${x}, ${y}) scale(1.08)`);
+      this._dragGhost.setAttribute('transform', `translate(${x}, ${y}) scale(1.07)`);
     }
 
     _onPointerUp(e) {
@@ -387,36 +418,72 @@
     }
 
     _createPieceGroup(piece, cx, cy, scale = 1.0) {
+      const u = this._uid;
       const g = svgEl('g', {
         transform: `translate(${cx}, ${cy}) scale(${scale})`,
-        filter: 'url(#piece-shadow)',
+        filter: `url(#${u}-piece-shadow)`,
       });
       const isBlackSide = piece === BLACK_MAN || piece === BLACK_KING;
       const isKing = piece === BLACK_KING || piece === RED_KING;
-      const fill = isBlackSide ? 'url(#grad-red-piece)' : 'url(#grad-dark-piece)';
-      const stroke = isBlackSide ? '#fca5a5' : '#94a3b8';
 
-      g.appendChild(svgEl('circle', { r: 39, fill, stroke, 'stroke-width': 2.5 }));
-      g.appendChild(svgEl('circle', {
-        r: 30, fill: 'none', stroke: 'rgba(255,255,255,0.28)', 'stroke-width': 2,
-      }));
+      const bodyFill = isBlackSide ? `url(#${u}-ebony-body)` : `url(#${u}-cinnabar-body)`;
+      const wellFill = isBlackSide ? `url(#${u}-ebony-well)` : `url(#${u}-cinnabar-well)`;
+      const outerStroke = isBlackSide ? '#5c554c' : '#e4a28f';
+      const ridgeLight = isBlackSide ? 'rgba(236, 228, 214, 0.16)' : 'rgba(255, 232, 218, 0.28)';
+      const ridgeDark = 'rgba(10, 8, 6, 0.42)';
+
+      // Lathe-turned bevel base & raised outer rim
+      g.appendChild(svgEl('circle', { r: 39, fill: bodyFill, stroke: outerStroke, 'stroke-width': 1.8 }));
+      // Outer turned groove
+      g.appendChild(svgEl('circle', { r: 33, fill: 'none', stroke: ridgeDark, 'stroke-width': 2.2 }));
+      g.appendChild(svgEl('circle', { r: 31.4, fill: 'none', stroke: ridgeLight, 'stroke-width': 1.1 }));
+      // Inner recessed wooden well
+      g.appendChild(svgEl('circle', { r: 26, fill: wellFill, stroke: ridgeDark, 'stroke-width': 1.2 }));
+      // Fine inner lathe turning ring
+      g.appendChild(svgEl('circle', { r: 19, fill: 'none', stroke: ridgeLight, 'stroke-width': 0.9 }));
+
       if (isKing) {
-        g.appendChild(svgEl('path', {
-          d: 'M -18 11 L -22 -10 L -8 -1 L 0 -16 L 8 -1 L 22 -10 L 18 11 Z',
-          fill: '#fbbf24',
-          stroke: '#78350f',
-          'stroke-width': 2,
-          'stroke-linejoin': 'round',
+        // Finely engraved burnished-brass double-ring inlay + Thai geometric star (ฮอส)
+        g.appendChild(svgEl('circle', {
+          r: 23.5,
+          fill: 'none',
+          stroke: `url(#${u}-brass)`,
+          'stroke-width': 2.6,
         }));
-        g.appendChild(svgEl('rect', {
-          x: -18, y: 12, width: 36, height: 5, rx: 2,
-          fill: '#fbbf24', stroke: '#78350f', 'stroke-width': 1.4,
+        g.appendChild(svgEl('circle', {
+          r: 17.5,
+          fill: 'none',
+          stroke: `url(#${u}-brass)`,
+          'stroke-width': 1.1,
+          opacity: 0.88,
+        }));
+        // Crisp 8-point geometric brass star rosette
+        g.appendChild(svgEl('path', {
+          d: 'M 0 -13 L 3.4 -3.4 L 13 0 L 3.4 3.4 L 0 13 L -3.4 3.4 L -13 0 L -3.4 -3.4 Z',
+          fill: `url(#${u}-brass)`,
+          stroke: '#3a2909',
+          'stroke-width': 0.9,
+          'stroke-linejoin': 'miter',
+        }));
+        g.appendChild(svgEl('circle', {
+          r: 3.1,
+          fill: isBlackSide ? '#1c1917' : '#7b2219',
+          stroke: '#e8cc84',
+          'stroke-width': 1,
+        }));
+      } else {
+        // Subtle tactile center dimple on standard man
+        g.appendChild(svgEl('circle', {
+          r: 8.5,
+          fill: 'none',
+          stroke: ridgeDark,
+          'stroke-width': 1.1,
         }));
       }
       return g;
     }
 
-    _drawPathArrows(path, color, markerId, dashed = false, width = 7) {
+    _drawPathArrows(path, color, markerId, dashed = false, width = 6.5) {
       if (!path || path.length < 2) return;
       for (let i = 0; i < path.length - 1; i++) {
         const a = this._sqCenter(path[i]);
@@ -424,8 +491,8 @@
         const dx = b.x - a.x;
         const dy = b.y - a.y;
         const dist = Math.hypot(dx, dy) || 1;
-        const padStart = i === 0 ? 18 : 10;
-        const padEnd = i === path.length - 2 ? 22 : 10;
+        const padStart = i === 0 ? 18 : 9;
+        const padEnd = i === path.length - 2 ? 22 : 9;
         const x1 = a.x + (dx / dist) * padStart;
         const y1 = a.y + (dy / dist) * padStart;
         const x2 = b.x - (dx / dist) * padEnd;
@@ -435,14 +502,14 @@
           stroke: color,
           'stroke-width': width,
           'stroke-linecap': 'round',
-          opacity: 0.84,
+          opacity: 0.86,
         };
-        if (dashed) attrs['stroke-dasharray'] = '10 8';
+        if (dashed) attrs['stroke-dasharray'] = '9 7';
         if (i === path.length - 2) attrs['marker-end'] = `url(#${markerId})`;
         this.layerArrows.appendChild(svgEl('line', attrs));
         if (i > 0) {
           this.layerArrows.appendChild(svgEl('circle', {
-            cx: a.x, cy: a.y, r: 9, fill: color, opacity: 0.85,
+            cx: a.x, cy: a.y, r: 7.5, fill: color, opacity: 0.85,
           }));
         }
       }
@@ -451,21 +518,23 @@
     _renderArrows() {
       this.layerArrows.innerHTML = '';
       if (!this.showArrows) return;
+      const u = this._uid;
 
-      // 1. Selected piece multi-capture step arrows
       if (this.selectedSq !== null) {
         const selectedMoves = this.legalMoves.filter((m) => m.start === this.selectedSq);
         for (const mv of selectedMoves) {
           if (mv.path && mv.path.length > 2) {
-            this._drawPathArrows(mv.path, '#22c55e', 'arrow-green', true, 5);
+            this._drawPathArrows(mv.path, '#5b9a6f', `${u}-arrow-sage`, true, 5);
           }
         }
       }
 
-      // 2. Engine PV / Hint arrows
       for (const arrow of this.pvArrows) {
-        const marker = arrow.color === '#f59e0b' ? 'arrow-amber' : 'arrow-cyan';
-        this._drawPathArrows(arrow.path, arrow.color || '#38bdf8', marker, false, 7);
+        const isHint = arrow.color === '#5b9a6f' || arrow.color === '#22c55e';
+        const isWarn = arrow.color === '#c2544a';
+        const col = isHint ? '#5b9a6f' : isWarn ? '#c2544a' : '#c89b3c';
+        const marker = isHint ? `${u}-arrow-sage` : isWarn ? `${u}-arrow-rust` : `${u}-arrow-brass`;
+        this._drawPathArrows(arrow.path, col, marker, false, 6.5);
       }
     }
 
@@ -473,7 +542,6 @@
       const palette = BOARD_THEMES[this.theme] || BOARD_THEMES.wood;
       this.svg.style.borderColor = palette.border;
 
-      // 1. Squares & 1..32 coordinates
       this.layerSquares.innerHTML = '';
       for (let vr = 0; vr < 8; vr++) {
         for (let vc = 0; vc < 8; vc++) {
@@ -490,11 +558,11 @@
           if (isDark && this.showCoords) {
             const sq = coordToIndex(row, col);
             const label = svgEl('text', {
-              x: vc * 100 + 8,
-              y: vr * 100 + 21,
+              x: vc * 100 + 7,
+              y: vr * 100 + 20,
               fill: palette.coord,
-              'font-size': '16',
-              'font-family': 'ui-monospace, Consolas, monospace',
+              'font-size': '15',
+              'font-family': "'Cascadia Mono', Consolas, ui-monospace, monospace",
               'font-weight': '600',
             });
             label.textContent = String(sq + 1);
@@ -503,7 +571,7 @@
         }
       }
 
-      // 2. Highlights (last move, selected, legal targets, forced capture ring)
+      // Highlights
       this.layerHighlights.innerHTML = '';
       if (this.lastMove) {
         const lmSquares = this.lastMove.path
@@ -514,7 +582,7 @@
           const { vr, vc } = this._sqCenter(sq);
           this.layerHighlights.appendChild(svgEl('rect', {
             x: vc * 100, y: vr * 100, width: 100, height: 100,
-            fill: 'rgba(251, 191, 36, 0.36)',
+            fill: 'rgba(200, 155, 60, 0.34)',
           }));
         }
       }
@@ -523,7 +591,7 @@
         const { vr, vc } = this._sqCenter(this.selectedSq);
         this.layerHighlights.appendChild(svgEl('rect', {
           x: vc * 100, y: vr * 100, width: 100, height: 100,
-          fill: 'rgba(56, 189, 248, 0.42)',
+          fill: 'rgba(200, 155, 60, 0.48)',
         }));
 
         const targets = new Set();
@@ -539,20 +607,20 @@
         for (const wp of waypoints) {
           const { x, y } = this._sqCenter(wp);
           this.layerHighlights.appendChild(svgEl('circle', {
-            cx: x, cy: y, r: 14, fill: 'none',
-            stroke: '#22c55e', 'stroke-width': 4, 'stroke-dasharray': '5 4',
+            cx: x, cy: y, r: 13, fill: 'none',
+            stroke: '#5b9a6f', 'stroke-width': 3.5, 'stroke-dasharray': '5 4',
           }));
         }
         for (const tgt of targets) {
           const { x, y } = this._sqCenter(tgt);
           this.layerHighlights.appendChild(svgEl('circle', {
-            cx: x, cy: y, r: 17, fill: 'rgba(34, 197, 94, 0.82)',
-            stroke: '#dcfce7', 'stroke-width': 3,
+            cx: x, cy: y, r: 15, fill: 'rgba(91, 154, 111, 0.85)',
+            stroke: '#f5f3ee', 'stroke-width': 2.5,
           }));
         }
       }
 
-      // 3. Pieces
+      // Pieces
       this.layerPieces.innerHTML = '';
       for (let sq = 0; sq < 32; sq++) {
         const piece = this.board[sq];
@@ -567,7 +635,6 @@
         this.layerPieces.appendChild(pg);
       }
 
-      // 4. Arrows
       this._renderArrows();
     }
   }
