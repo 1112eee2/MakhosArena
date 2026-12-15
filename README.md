@@ -15,14 +15,26 @@ Inspired by classic **Arena Chess GUI 3.5.1** and engineered to surpass its 32-b
 
 ## Quick Start
 
+### Portable Windows Executable (Zero Python Required)
+
+Download `MakhosArena-v0.1.0-win-x64.zip` from **Releases**, extract anywhere, and double-click **`MakhosArena.exe`** (launches directly with zero terminal window and stores portable `data/` alongside the executable).
+
+### Run from Source
+
 ```powershell
 # Launch as standalone desktop app (WebView2 via pywebview, or Edge/Chrome --app)
 .\run_arena.ps1
 
 # Or via Python CLI
-python -B -m makhos_arena.cli                # Desktop window
-python -B -m makhos_arena.cli --browser      # Open in default browser
-python -B -m makhos_arena.cli --headless --port 8765
+python -B -m makhos_arena                # Desktop window
+python -B -m makhos_arena --browser      # Open in default browser
+python -B -m makhos_arena --no-window --port 8765
+```
+
+### Build Portable Windows EXE
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\build_release.ps1 -Version 0.1.0
 ```
 
 ## Running Tests

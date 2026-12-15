@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import subprocess
+import sys
 import threading
 import time
 from typing import Any, Callable, Sequence
@@ -143,6 +144,9 @@ class TciDriver(EngineDriver):
             env.update(self.config.env)
 
             self._record_debug("sys", f"spawn: {cmd} (cwd={cwd or '.'})")
+            popen_kwargs: dict[str, Any] = {}
+            if sys.platform == "win32":
+                popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             self._proc = subprocess.Popen(
                 cmd,
                 cwd=cwd,
@@ -154,6 +158,7 @@ class TciDriver(EngineDriver):
                 errors="replace",
                 bufsize=1,
                 env=env,
+                **popen_kwargs,
             )
             if self._proc.stderr is not None:
                 self._stderr_thread = threading.Thread(

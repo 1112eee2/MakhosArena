@@ -96,6 +96,15 @@ def _stop_server_thread(
     thread.join(timeout=8.0)
 
 
+def _log(msg: str) -> None:
+    stream = getattr(sys, "stdout", None)
+    if stream is not None:
+        try:
+            print(msg, file=stream, flush=True)
+        except Exception:
+            pass
+
+
 def launch_desktop(
     *,
     host: str = "127.0.0.1",
@@ -119,7 +128,7 @@ def launch_desktop(
         raise RuntimeError("MakhosArena server did not bind a listening port")
 
     url = server.url
-    print(f"MakhosArena running at {url} (mode={mode})")
+    _log(f"MakhosArena running at {url} (mode={mode})")
 
     try:
         if mode == "headless":
@@ -185,7 +194,7 @@ def launch_desktop(
 
         # Fallback or explicit --browser mode.
         webbrowser.open(url)
-        print("Press Ctrl+C to stop MakhosArena.")
+        _log("Press Ctrl+C to stop MakhosArena.")
         try:
             while thread.is_alive():
                 time.sleep(0.3)
@@ -193,5 +202,5 @@ def launch_desktop(
             pass
         return 0
     finally:
-        print("Shutting down MakhosArena engines and server...")
+        _log("Shutting down MakhosArena engines and server...")
         _stop_server_thread(thread, loop_box)

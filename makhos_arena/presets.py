@@ -8,6 +8,7 @@ arbitrary UCI, TCI, or Python GauntletAdapter engine manually.
 from __future__ import annotations
 
 from pathlib import Path
+import shutil
 import sys
 from typing import Any
 
@@ -26,7 +27,12 @@ def discover_local_engines(
     python_exe: str | None = None,
 ) -> list[EngineConfig]:
     """Detect installed local Thai Makhos engines without mutating any external repo."""
-    py = python_exe or sys.executable
+    if python_exe:
+        py = python_exe
+    elif getattr(sys, "frozen", False):
+        py = shutil.which("python") or shutil.which("python3") or "python"
+    else:
+        py = sys.executable
     found: list[EngineConfig] = []
 
     # 1. Freed V2 candidate (D:\sw\b9_wave2) via native Makhos-UCI

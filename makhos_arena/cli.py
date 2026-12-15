@@ -22,7 +22,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument("--browser", action="store_true", help="Open in default web browser")
-    mode_group.add_argument("--headless", action="store_true", help="Run HTTP/WS server without opening a window")
+    mode_group.add_argument(
+        "--headless",
+        "--no-window",
+        dest="headless",
+        action="store_true",
+        help="Run HTTP/WS server without opening a window",
+    )
     return parser
 
 

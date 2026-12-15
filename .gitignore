@@ -5,6 +5,8 @@ data/
 *.egg-info/
 dist/
 build/
+release/
+*.spec.bak
 .pytest_cache/
 .mypy_cache/
 .venv/

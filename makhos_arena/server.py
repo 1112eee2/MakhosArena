@@ -20,7 +20,7 @@ from typing import Any
 from aiohttp import WSMsgType, web
 
 from .analysis import annotate_game
-from .config import APP_ROOT, ArenaSettings, ConfigStore, EngineConfig, GlobalOverrides
+from .config import APP_ROOT, BUNDLE_ROOT, ArenaSettings, ConfigStore, EngineConfig, GlobalOverrides
 from .core import (
     BLACK,
     EMPTY,
@@ -59,7 +59,7 @@ from .tournament import (
     TournamentStore,
 )
 
-UI_DIR = APP_ROOT / "ui"
+UI_DIR = (BUNDLE_ROOT / "ui") if (BUNDLE_ROOT / "ui").is_dir() else (APP_ROOT / "ui")
 
 
 def _turn_str(turn: int) -> str:
@@ -407,6 +407,7 @@ class ArenaServer:
         app.router.add_put("/api/overrides", self._handle_put_overrides)
 
         # Play & Analyze + Board Editor
+        app.router.add_get("/api/state", self._handle_game_state)
         app.router.add_get("/api/game/state", self._handle_game_state)
         app.router.add_post("/api/game/new", self._handle_game_new)
         app.router.add_post("/api/game/move", self._handle_game_move)

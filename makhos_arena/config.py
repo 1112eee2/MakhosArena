@@ -10,11 +10,18 @@ from dataclasses import asdict, dataclass, field
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import threading
 from typing import Any
 
-APP_ROOT = Path(__file__).resolve().parents[1]
+if getattr(sys, "frozen", False):
+    APP_ROOT = Path(sys.executable).resolve().parent
+    BUNDLE_ROOT = Path(getattr(sys, "_MEIPASS", APP_ROOT)).resolve()
+else:
+    APP_ROOT = Path(__file__).resolve().parents[1]
+    BUNDLE_ROOT = APP_ROOT
+
 DEFAULT_DATA_DIR = APP_ROOT / "data"
 RELOC_TOKEN = "%ArenaPath%"
 
