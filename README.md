@@ -6,7 +6,7 @@ No browser wrapper, no Edge/Chrome `--app` shell, and **zero browser right-click
 
 ## Key Features (v0.2.0 Native Qt6 Workstation)
 
-- **Authentic Arena 3.5.1 Desktop Architecture (Zero Browser Shell):**
+- ** Architecture:**
   - Native OS menu bar with all Arena top-level menus (`File`, `PDN/PGN`, `EPD`, `Game`, `Position`, `Levels`, `Engines`, `Book`, `Options`, `Extras`, `Help`), customizable `27px` toolbar, `20px` 5-panel status bar, and draggable persisted splitters (Board Left/Right, Clocks Top/Bottom, Analysis Top/Bottom, 1- or 2-column analysis, Toolbar Top/Left).
   - **100% Native Right-Click Context Menus** on every pane: Board (`BrettPopupMenu`), Clocks (`UhrenPopupMenu`), Move List (`ZuglistePopupMenu`), Permanent Eval Graph (`StatistiPopupMenu`), Opening/FEN strip (`EroeffPopupMenu`), Engine Output boxes (`EnginePopupMenu`), Temp scratchpad (`AblagePopupMenu`), Toolbar (`ToolbarPopupMenu`), and Status Bar (`ModusPopupMenu`), plus Arena right-click power actions on navigation buttons (`±10` / `±5` moves, Stop, Demo).
   - **3 Built-in Desktop Themes + Bilingual TH / EN (Instant Switch):**
