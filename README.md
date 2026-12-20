@@ -38,10 +38,11 @@
 
 ## Quick Start
 
-### Portable Windows Executable (Zero Python Required)
+### Portable Windows Executable (Zero Python Required — Freed V2 Included)
 
-- **All-in-One Play Now (Recommended — includes Freed V2 bot ready to play):** Download **`Freed-v2.0.0-PlayNow-win-x64.zip`** from [Freed Releases](https://github.com/1112eee2/Freed/releases/tag/v2.0.0) (or `MakhosArena-v0.2.1-PlayNow-FreedV2-win-x64.zip`), extract anywhere, and double-click **`MakhosArena.exe`** — Freed V2 is pre-loaded automatically as your opponent (switch sides or switch to 2-player manual mode anytime from **Game → Play Mode** or the toolbar bot icon).
-- **GUI-Only Portable Build:** Download `MakhosArena-v0.2.1-win-x64.zip`, extract anywhere, and double-click **`MakhosArena.exe`** (launches directly as a native Windows GUI app with zero terminal window and portable `data/` alongside the `.exe`).
+- Download **`MakhosArena-v0.2.1-win-x64.zip`** from [MakhosArena Releases](https://github.com/1112eee2/MakhosArena/releases/tag/v0.2.1) (also mirrored as `Freed-v2.0.0-PlayNow-win-x64.zip` on [Freed Releases](https://github.com/1112eee2/Freed/releases/tag/v2.0.0)).
+- Extract the full folder and double-click **`MakhosArena.exe`** — **Freed V2** (`freed.exe` C17 6-Tier Multi-ISA NNUE, zero Python) is bundled and pre-loaded automatically as your opponent!
+- Switch sides or switch to 2-player manual mode anytime from **Game → Play Mode** or the toolbar bot icon, or add additional UCI/TCI engines via **`F11`**.
 
 ### Run from Source
 
