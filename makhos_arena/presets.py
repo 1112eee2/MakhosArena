@@ -16,9 +16,37 @@ from typing import Any
 from .config import APP_ROOT, RELOC_TOKEN, EngineConfig
 
 DEFAULT_SEARCH_ROOTS = (
-    Path(r"D:\sw\b9_wave2"),
-    Path(r"D:\ThaiMakhosEngine"),
+    APP_ROOT.parent / "Freed",
+    APP_ROOT.parent / "ThaiMakhosEngine",
 )
+
+
+def _env_path(name: str) -> Path | None:
+    raw = os.environ.get(name, "").strip()
+    return Path(raw) if raw else None
+
+
+def _candidate_freed_roots(explicit: str | Path | None) -> list[Path]:
+    roots: list[Path] = []
+    if explicit:
+        roots.append(Path(explicit))
+    env_root = _env_path("FREED_ROOT")
+    if env_root is not None:
+        roots.append(env_root)
+    roots.extend(DEFAULT_SEARCH_ROOTS)
+    return roots
+
+
+def _candidate_gauntlet_roots(explicit: str | Path | None) -> list[Path]:
+    roots: list[Path] = []
+    if explicit:
+        roots.append(Path(explicit))
+    env_root = _env_path("MAKHOS_GAUNTLET_ROOT")
+    if env_root is not None:
+        roots.append(env_root)
+    for base in _candidate_freed_roots(None):
+        roots.append(base / "build" / "runs" / "gauntlet_os")
+    return roots
 
 
 def _default_play_threads() -> int:
@@ -102,81 +130,51 @@ def discover_local_engines(
         py = sys.executable
     found: list[EngineConfig] = list(discover_bundled_engines())
 
-    # 1. Freed V2 candidate (D:\sw\b9_wave2) via native Makhos-UCI
-    f_root = Path(freed_root) if freed_root else Path(r"D:\sw\b9_wave2")
-    candidate_pointers = [
-        ("freed-v2-b9-td2", "Freed V2 (b9_td2_pgo_pool)", f_root / "config" / "gui_release_b9_td2_pgo_pool.json"),
-        ("freed-local", "Freed (gui_release)", f_root / "config" / "gui_release.json"),
-    ]
-    for eid, label, ptr in candidate_pointers:
-        if f_root.is_dir() and ptr.is_file():
-            found.append(
-                EngineConfig(
-                    id=eid,
-                    name=label,
-                    protocol="uci",
-                    command=[
-                        py,
-                        "-B",
-                        "-m",
-                        "makhos.cli",
-                        "uci",
-                        "--release-pointer",
-                        str(ptr),
-                    ],
-                    working_dir=str(f_root),
-                    options={
-                        "Threads": 1,
-                        "Hash": 64,
-                        "Rules": "project",
-                        "OwnBook": False,
-                    },
-                    author="1112eee2",
-                    notes="Freed native AVX2/BMI2 NNUE U3B2 + SpeedPackV3B + Pool (UCI)",
-                    metadata={"release_pointer": str(ptr), "source": "auto-discover"},
+    # 1. Optional external Freed checkout (explicit arg, FREED_ROOT env, or sibling directory)
+    for f_root in _candidate_freed_roots(freed_root):
+        candidate_pointers = [
+            ("freed-local", "Freed (gui_release)", f_root / "config" / "gui_release.json"),
+        ]
+        matched = False
+        for eid, label, ptr in candidate_pointers:
+            if f_root.is_dir() and ptr.is_file():
+                if any(e.id == eid for e in found):
+                    matched = True
+                    break
+                found.append(
+                    EngineConfig(
+                        id=eid,
+                        name=label,
+                        protocol="uci",
+                        command=[
+                            py,
+                            "-B",
+                            "-m",
+                            "makhos.cli",
+                            "uci",
+                            "--release-pointer",
+                            str(ptr),
+                        ],
+                        working_dir=str(f_root),
+                        options={
+                            "Threads": 1,
+                            "Hash": 64,
+                            "Rules": "project",
+                            "OwnBook": False,
+                        },
+                        author="1112eee2",
+                        notes="Freed local checkout (UCI)",
+                        metadata={"release_pointer": str(ptr), "source": "auto-discover"},
+                    )
                 )
-            )
+                matched = True
+                break
+        if matched:
             break
 
-    # Fallback: check D:\ThaiMakhosEngine if D:\sw\b9_wave2 wasn't present
-    if not found:
-        alt_root = Path(r"D:\ThaiMakhosEngine")
-        alt_ptr = alt_root / "config" / "gui_release.json"
-        if alt_root.is_dir() and alt_ptr.is_file():
-            found.append(
-                EngineConfig(
-                    id="freed-main",
-                    name="Freed (ThaiMakhosEngine)",
-                    protocol="uci",
-                    command=[
-                        py,
-                        "-B",
-                        "-m",
-                        "makhos.cli",
-                        "uci",
-                        "--release-pointer",
-                        str(alt_ptr),
-                    ],
-                    working_dir=str(alt_root),
-                    options={
-                        "Threads": 1,
-                        "Hash": 64,
-                        "Rules": "project",
-                        "OwnBook": False,
-                    },
-                    author="1112eee2",
-                    notes="Freed main release (UCI)",
-                    metadata={"release_pointer": str(alt_ptr), "source": "auto-discover"},
-                )
-            )
-
-    # 2. Local Open-Source Gauntlet engines under D:\ThaiMakhosEngine\build\runs\gauntlet_os
-    g_root = (
-        Path(gauntlet_root)
-        if gauntlet_root
-        else Path(r"D:\ThaiMakhosEngine\build\runs\gauntlet_os")
-    )
-    if g_root.is_dir():
+    # 2. Optional external Open-Source Gauntlet engines (explicit arg, MAKHOS_GAUNTLET_ROOT, or sibling build dir)
+    g_root = next((r for r in _candidate_gauntlet_roots(gauntlet_root) if r.is_dir()), None)
+    if g_root is not None:
         # 2a. MakHosFish via native TCI v1 protocol!
         mhf_exe = g_root / "bin" / "makhosfish.exe"
         mhf_pat = g_root / "repos" / "makhosfish" / "data" / "patterns" / "thai_e2.mhpw"
@@ -277,9 +275,16 @@ def discover_local_pgn_files(
 ) -> list[dict[str, Any]]:
     """Find showcase/saved PGN files on disk for 1-click loading in the Database tab."""
     dirs: list[Path] = [
-        Path(r"D:\ThaiMakhosEngine\build\runs\gauntlet_os\pgn"),
-        Path(r"D:\sw\b9_wave2\saved_games"),
+        APP_ROOT / "data" / "saved_games",
+        APP_ROOT / "pgn",
     ]
+    env_pgn = os.environ.get("MAKHOS_PGN_DIRS", "").strip()
+    if env_pgn:
+        dirs.extend(Path(p) for p in env_pgn.split(os.pathsep) if p.strip())
+    for g_root in _candidate_gauntlet_roots(None):
+        dirs.append(g_root / "pgn")
+    for f_root in _candidate_freed_roots(None):
+        dirs.append(f_root / "saved_games")
     if extra_dirs:
         dirs.extend(Path(d) for d in extra_dirs)
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections import deque
 from dataclasses import asdict, dataclass, field
+import queue
 import re
 import threading
 import time
@@ -413,6 +414,55 @@ def history_reaches_state(state: State, history: Sequence[Move]) -> bool:
     except Exception:
         return False
     return cur.board == state.board and cur.turn == state.turn
+
+
+class StdoutLineReader:
+    """Single persistent reader thread + bounded-timeout queue for a subprocess stdout pipe.
+
+    Replaces spawning a new OS thread per line, eliminates zombie reader threads after
+    timeouts, and preserves strict FIFO line ordering across timeout boundaries.
+    """
+
+    def __init__(self, stream: Any, *, name: str = "engine-stdout") -> None:
+        self._stream = stream
+        self._queue: queue.Queue[tuple[str, Any]] = queue.Queue()
+        self._closed = threading.Event()
+        self._thread = threading.Thread(
+            target=self._pump,
+            name=name,
+            daemon=True,
+        )
+        self._thread.start()
+
+    def _pump(self) -> None:
+        try:
+            while not self._closed.is_set():
+                line = self._stream.readline()
+                if line == "" or line is None:
+                    self._queue.put(("eof", None))
+                    return
+                self._queue.put(("line", line))
+        except BaseException as exc:  # pragma: no cover - defensive
+            if not self._closed.is_set():
+                self._queue.put(("err", exc))
+            else:
+                self._queue.put(("eof", None))
+
+    def readline(self, timeout_sec: float) -> str | None:
+        try:
+            kind, payload = self._queue.get(timeout=max(0.0, float(timeout_sec)))
+        except queue.Empty as exc:
+            raise EngineTimeoutError(
+                f"Engine stdout timed out after {timeout_sec:.2f}s"
+            ) from exc
+        if kind == "line":
+            return str(payload)
+        if kind == "err":
+            raise EngineProcessError(f"Engine stdout I/O error: {payload}") from payload
+        return ""
+
+    def close(self) -> None:
+        self._closed.set()
 
 
 def read_line_with_timeout(stream: Any, timeout_sec: float) -> str | None:

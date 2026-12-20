@@ -32,9 +32,9 @@ from ..core import (
 from ..engines import EngineInfo, EngineManager, TimeControl
 from ..pdn import build_pdn_game, parse_pdn_game_at
 from ..presets import discover_bundled_engines
-from ..server import _normalize_tournament_payload
 from ..session import LiveGameSession, format_score_text, turn_int, turn_str
 from ..tournament import TournamentRunner, TournamentSpec, TournamentStore
+from ..tournament.payload import normalize_tournament_payload as _normalize_tournament_payload
 
 
 def _engine_executable_exists(cfg: EngineConfig, base: Path = APP_ROOT) -> bool:
@@ -128,6 +128,7 @@ class ArenaController(QObject):
         self._engine_thinking: bool = False
         self._cancel_requested: bool = False
         self._shutdown_done: bool = False
+        self._game_gen: int = 0
         self._state_lock = threading.RLock()
 
         # Tracked analysis slots 1..4
@@ -200,6 +201,11 @@ class ArenaController(QObject):
     # ------------------------------------------------------------------
     # Background Asyncio Loop Lifecycle
     # ------------------------------------------------------------------
+    def _bump_game_gen(self) -> int:
+        with self._state_lock:
+            self._game_gen += 1
+            return self._game_gen
+
     def _run_bg_loop(self) -> None:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
@@ -371,6 +377,7 @@ class ArenaController(QObject):
         white_name: str | None = None,
         tags: dict[str, str] | None = None,
     ) -> dict[str, Any]:
+        self._bump_game_gen()
         self.stop_demo()
         self.stop_auto_replay()
         self.cancel_calculating()
@@ -401,6 +408,7 @@ class ArenaController(QObject):
         self.stop_auto_replay()
         prev_turn = self.session.viewed_state.turn
         self.session.make_move_by_notation(notation, truncate_at_view=truncate_at_view)
+        self._bump_game_gen()
         self._apply_clock_increment(prev_turn)
         payload = self._emit_game_changed()
         self._maybe_trigger_engine_turn()
@@ -410,12 +418,14 @@ class ArenaController(QObject):
         self.stop_auto_replay()
         prev_turn = self.session.viewed_state.turn
         self.session.make_move_by_path(path, truncate_at_view=truncate_at_view)
+        self._bump_game_gen()
         self._apply_clock_increment(prev_turn)
         payload = self._emit_game_changed()
         self._maybe_trigger_engine_turn()
         return payload
 
     def undo(self, steps: int = 1) -> dict[str, Any]:
+        self._bump_game_gen()
         self.stop_demo()
         self.stop_auto_replay()
         self.session.undo(steps)
@@ -423,6 +433,7 @@ class ArenaController(QObject):
 
     def take_back_turn(self) -> dict[str, Any]:
         """Undo back to the human player's previous turn (2 plies vs engine, 1 ply otherwise)."""
+        self._bump_game_gen()
         self.stop_demo()
         self.stop_auto_replay()
         self.cancel_calculating()
@@ -445,26 +456,31 @@ class ArenaController(QObject):
         return self._emit_game_changed()
 
     def cut_beginning(self, ply: int | None = None) -> dict[str, Any]:
+        self._bump_game_gen()
         self.session.cut_beginning(ply)
         return self._emit_game_changed()
 
     def cut_end(self, ply: int | None = None) -> dict[str, Any]:
+        self._bump_game_gen()
         self.session.cut_end(ply)
         return self._emit_game_changed()
 
     def resign(self, side: str | None = None) -> dict[str, Any]:
+        self._bump_game_gen()
         self.stop_demo()
         self.session.resign(side)
         self._clock_running = False
         return self._emit_game_changed(restart_unlocked_analysis=False)
 
     def adjudicate(self, result: str, reason: str = "adjudicated") -> dict[str, Any]:
+        self._bump_game_gen()
         self.stop_demo()
         self.session.adjudicate(result, reason=reason)
         self._clock_running = False
         return self._emit_game_changed(restart_unlocked_analysis=False)
 
     def offer_draw(self) -> dict[str, Any]:
+        self._bump_game_gen()
         self.stop_demo()
         self.session.offer_draw()
         self._clock_running = False
@@ -513,6 +529,7 @@ class ArenaController(QObject):
         self._emit_game_changed(restart_unlocked_analysis=False)
 
     def set_position_fen(self, fen: str, *, rules_profile: str | None = None) -> dict[str, Any]:
+        self._bump_game_gen()
         self.stop_demo()
         self.session.set_position_fen(fen, rules_profile=rules_profile)
         self.reset_clocks()
@@ -543,6 +560,7 @@ class ArenaController(QObject):
         return [e.to_dict() for e in self.session.temp_games]
 
     def load_temp_game(self, index: int) -> dict[str, Any]:
+        self._bump_game_gen()
         self.session.load_temp_game(index)
         return self._emit_game_changed()
 
@@ -556,6 +574,7 @@ class ArenaController(QObject):
         return self.session.export_notation_text()
 
     def import_pdn(self, pgn_text: str, index: int = 0) -> dict[str, Any]:
+        self._bump_game_gen()
         self.stop_demo()
         self.session.import_pdn(pgn_text, index=index)
         return self._emit_game_changed()
@@ -1291,8 +1310,11 @@ class ArenaController(QObject):
 
         slot_key = "play_black" if cur.turn == BLACK else "play_white"
         tc = self._effective_search_tc()
-        self._engine_thinking = True
-        self._cancel_requested = False
+        expected_fen = format_position(cur)
+        with self._state_lock:
+            req_gen = self._game_gen
+            self._engine_thinking = True
+            self._cancel_requested = False
         self._clock_running = True
         self._last_clock_monotonic = time.monotonic()
         self.engine_status_changed.emit(
@@ -1300,7 +1322,7 @@ class ArenaController(QObject):
         )
 
         def _on_info(info: EngineInfo) -> None:
-            if self._shutdown_done:
+            if self._shutdown_done or self._game_gen != req_gen:
                 return
             cp, score_text = format_score_text(info)
             eval_fm = cp if (cp is not None and cur.turn == BLACK) else (-cp if cp is not None else None)
@@ -1348,22 +1370,28 @@ class ArenaController(QObject):
             }
 
         def _done(res: dict[str, Any]) -> None:
-            self._engine_thinking = False
+            with self._state_lock:
+                self._engine_thinking = False
+                stale = self._cancel_requested or self._shutdown_done or self._game_gen != req_gen
             self.engine_status_changed.emit(
                 {"slot": slot_key, "engine_id": eid, "state": "idle", "detail": ""}
             )
-            if self._cancel_requested or self._shutdown_done:
+            if stale:
                 return
             mv = res.pop("move")
             res["auto_applied"] = apply_move_flag
             if apply_move_flag:
                 try:
-                    self.session.apply(
-                        mv,
-                        eval_cp=res["eval_first_mover_cp"],
-                        depth=res["depth"],
-                        time_ms=int(round(res["elapsed_ms"])),
-                    )
+                    with self.session.lock:
+                        if format_position(self.session.current) != expected_fen:
+                            return
+                        self.session.apply(
+                            mv,
+                            eval_cp=res["eval_first_mover_cp"],
+                            depth=res["depth"],
+                            time_ms=int(round(res["elapsed_ms"])),
+                        )
+                    self._bump_game_gen()
                     self._apply_clock_increment(cur.turn)
                     self._emit_game_changed()
                 except Exception as exc:
@@ -1374,12 +1402,15 @@ class ArenaController(QObject):
                 self._maybe_trigger_engine_turn()
 
         def _err(exc: Exception) -> None:
-            self._engine_thinking = False
-            self.demo_running = False
+            with self._state_lock:
+                self._engine_thinking = False
+                self.demo_running = False
+                stale = self._cancel_requested or self._shutdown_done or self._game_gen != req_gen
             self.engine_status_changed.emit(
                 {"slot": slot_key, "engine_id": eid, "state": "error", "detail": str(exc)}
             )
-            self.error_occurred.emit("Engine Move Failed", str(exc))
+            if not stale:
+                self.error_occurred.emit("Engine Move Failed", str(exc))
 
         self._submit_bg(_work, on_done=_done, on_error=_err)
 
@@ -1394,7 +1425,9 @@ class ArenaController(QObject):
                     pass
 
     def cancel_calculating(self) -> None:
-        self._cancel_requested = True
+        with self._state_lock:
+            self._cancel_requested = True
+            self._game_gen += 1
         self.demo_running = False
         self.move_now()
         self.stop_analysis(None)
