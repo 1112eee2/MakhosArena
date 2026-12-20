@@ -160,6 +160,15 @@ def _make_toolbar_icon(kind: str, fg_hex: str, accent_hex: str) -> QIcon:
         p.drawLine(QPointF(5, 8), QPointF(8.5, 10.5))
         p.drawLine(QPointF(8.5, 10.5), QPointF(5, 13))
         p.drawLine(QPointF(10.5, 13), QPointF(14.5, 13))
+    elif kind == "bot":
+        p.drawRoundedRect(QRectF(4, 5.5, 12, 9.5), 2.2, 2.2)
+        p.drawLine(QPointF(10, 2.5), QPointF(10, 5.5))
+        p.setBrush(ac)
+        p.setPen(ac_pen)
+        p.drawEllipse(QPointF(7.6, 10.2), 1.3, 1.3)
+        p.drawEllipse(QPointF(12.4, 10.2), 1.3, 1.3)
+        p.setPen(pen)
+        p.drawLine(QPointF(7, 17), QPointF(13, 17))
     elif kind == "maximize":
         p.drawRect(QRectF(3, 3, 14, 14))
         p.setPen(ac_pen)
@@ -397,6 +406,31 @@ class ArenaMainWindow(QMainWindow):
 
         # 4. Game
         m_game = mb.addMenu(tr("menu_game"))
+        pm = self.controller.play_mode_info()
+        pm_grp = QActionGroup(m_game)
+        pm_grp.setExclusive(True)
+        self._act_play_vs_bot_first = m_game.addAction(
+            tr("act_play_vs_bot_first"), lambda: self._action_play_vs_bot("black")
+        )
+        self._act_play_vs_bot_first.setCheckable(True)
+        self._act_play_vs_bot_first.setChecked(pm["mode"] == "vs_bot_black")
+        pm_grp.addAction(self._act_play_vs_bot_first)
+
+        self._act_play_vs_bot_second = m_game.addAction(
+            tr("act_play_vs_bot_second"), lambda: self._action_play_vs_bot("red")
+        )
+        self._act_play_vs_bot_second.setCheckable(True)
+        self._act_play_vs_bot_second.setChecked(pm["mode"] == "vs_bot_red")
+        pm_grp.addAction(self._act_play_vs_bot_second)
+
+        self._act_play_hvh = m_game.addAction(
+            tr("act_play_hvh"), self._action_play_hvh
+        )
+        self._act_play_hvh.setCheckable(True)
+        self._act_play_hvh.setChecked(pm["mode"] == "hvh")
+        pm_grp.addAction(self._act_play_hvh)
+        m_game.addSeparator()
+
         m_game.addAction(tr("act_game_data"), QKeySequence("F8"), self._open_game_data_dialog)
         m_game.addAction(tr("act_demo"), QKeySequence("Ctrl+D"), self._toggle_demo)
         m_game.addAction(tr("act_move_now"), QKeySequence("Ctrl+Z"), self.controller.move_now)
@@ -410,7 +444,7 @@ class ArenaMainWindow(QMainWindow):
         m_game.addAction(tr("act_offer_draw"), QKeySequence("Alt+R"), self.controller.offer_draw)
         m_game.addSeparator()
         m_game.addAction(tr("act_goto_move"), QKeySequence("Ctrl+G"), self._action_goto_move)
-        m_game.addAction(tr("act_undo"), QKeySequence("Ctrl+Backspace"), lambda: self.controller.undo(1))
+        m_game.addAction(tr("act_undo"), QKeySequence("Ctrl+Backspace"), self.controller.take_back_turn)
         m_game.addAction(
             tr("act_replay_fwd"), QKeySequence("Ctrl+Y"), lambda: self.controller.start_auto_replay(1)
         )
@@ -641,6 +675,7 @@ class ArenaMainWindow(QMainWindow):
         _add("new", tr("act_new_game") + " (Ctrl+N)", self._action_new_game)
         _add("open", tr("act_open_file") + " (F3)", self._action_open_pdn_file)
         _add("save", tr("act_save") + " (F2)", self._action_save_pdn)
+        _add("bot", tr("act_play_mode"), self._show_play_mode_popup)
         tb.addSeparator()
 
         self._tb_infinite = _add(
@@ -857,6 +892,34 @@ class ArenaMainWindow(QMainWindow):
         total = int(payload.get("ply", 0))
         prof = str(payload.get("rules_profile", "project"))
         self.st_ply.setText(f"{tr('ply_fmt', ply=ply, total=total)} | {prof}")
+        self._refresh_play_mode_indicators()
+
+    def _refresh_play_mode_indicators(self) -> None:
+        pm = self.controller.play_mode_info()
+        mode = pm["mode"]
+        if hasattr(self, "_act_play_vs_bot_first"):
+            self._act_play_vs_bot_first.setChecked(mode == "vs_bot_black")
+            self._act_play_vs_bot_second.setChecked(mode == "vs_bot_red")
+            self._act_play_hvh.setChecked(mode == "hvh")
+
+        state_parts: list[str] = []
+        if self.controller._engine_thinking:
+            state_parts.append("Thinking...")
+        elif mode in ("vs_bot_black", "vs_bot_red"):
+            state_parts.append(f"vs {pm['engine_name']}")
+        elif mode == "demo":
+            state_parts.append("Demo")
+        else:
+            state_parts.append("2 Players")
+
+        loaded = self.controller.get_loaded_slots()
+        if any(bool(v.get("analyzing")) for v in loaded.values()):
+            state_parts.append("Analyzing")
+        if any(bool(v.get("locked")) for v in loaded.values()):
+            state_parts.append("Locked")
+        if self.controller.settings.ponder_enabled:
+            state_parts.append("Ponder")
+        self.st_state.setText(" | ".join(state_parts))
 
     def _on_clock_tick(self, state: dict[str, Any]) -> None:
         self.clocks_widget.update_clocks(state)
@@ -870,15 +933,7 @@ class ArenaMainWindow(QMainWindow):
         any_locked = any(bool(v.get("locked")) for v in loaded.values())
         self.board_container.set_analyzing(any_analyzing)
         self.right_workspace.set_analyzing(any_analyzing)
-
-        state_parts: list[str] = []
-        if any_analyzing:
-            state_parts.append("Analyzing")
-        if any_locked:
-            state_parts.append("Locked")
-        if self.controller.settings.ponder_enabled:
-            state_parts.append("Ponder")
-        self.st_state.setText(" | ".join(state_parts) if state_parts else "Idle")
+        self._refresh_play_mode_indicators()
 
         # Update dynamic Engines -> Engine 1..4 submenu titles
         for idx, sm in enumerate(getattr(self, "_engine_slot_menus", []), start=1):
@@ -910,6 +965,9 @@ class ArenaMainWindow(QMainWindow):
 
     def _on_engine_status(self, status: dict[str, Any]) -> None:
         state = str(status.get("state") or "")
+        if state in ("thinking", "idle", "error"):
+            self._refresh_play_mode_indicators()
+            return
         if state == "speedtest_done":
             res = status.get("result") or {}
             lines = [
@@ -1079,6 +1137,30 @@ class ArenaMainWindow(QMainWindow):
     def _action_new_game(self) -> None:
         self._current_pdn_path = None
         self.controller.new_game()
+
+    def _action_play_vs_bot(self, human_side: str = "black") -> None:
+        self._current_pdn_path = None
+        self.board_container.set_flipped(human_side == "red")
+        self.controller.play_vs_engine(human_side=human_side, reset_game=True)
+
+    def _action_play_hvh(self) -> None:
+        self.controller.play_human_vs_human(reset_game=False)
+
+    def _show_play_mode_popup(self) -> None:
+        pm = self.controller.play_mode_info()
+        menu = QMenu(self)
+        grp = QActionGroup(menu)
+        grp.setExclusive(True)
+        for tr_key, mode_key, handler in (
+            ("act_play_vs_bot_first", "vs_bot_black", lambda: self._action_play_vs_bot("black")),
+            ("act_play_vs_bot_second", "vs_bot_red", lambda: self._action_play_vs_bot("red")),
+            ("act_play_hvh", "hvh", self._action_play_hvh),
+        ):
+            act = menu.addAction(tr(tr_key), handler)
+            act.setCheckable(True)
+            act.setChecked(pm["mode"] == mode_key)
+            grp.addAction(act)
+        menu.exec(self.toolbar.mapToGlobal(QPoint(96, self.toolbar.height())))
 
     def _action_open_pdn_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "makhos-arena"
-version = "0.2.0"
+version = "0.2.1"
 description = "MakhosArena — Upgraded HiDPI Desktop GUI, Engine Manager, PGN/PDN Database & Concurrent Tournament/SPRT Studio for Thai Makhos (หมากฮอสไทย)"
 readme = "README.md"
 license = "GPL-3.0-only"
