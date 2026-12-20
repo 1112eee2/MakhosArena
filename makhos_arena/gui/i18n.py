@@ -64,6 +64,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "act_epd_next": "Next Position",
         "act_epd_save": "Save Position List...",
         # Game Menu
+        "act_play_mode": "Play Mode",
+        "act_play_vs_bot_first": "Play vs Bot (You Move 1st — Black)",
+        "act_play_vs_bot_second": "Play vs Bot (Bot Moves 1st — Red)",
+        "act_play_hvh": "Human vs Human (2 Players / Manual)",
         "act_game_data": "Game Data...",
         "act_demo": "Demo (Engine vs Engine)",
         "act_move_now": "Move Now!",
@@ -305,6 +309,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "act_epd_next": "ตำแหน่งถัดไป",
         "act_epd_save": "บันทึกรายการตำแหน่ง...",
         # Game Menu
+        "act_play_mode": "โหมดการเล่น (Play Mode)",
+        "act_play_vs_bot_first": "เล่นกับบอท — คุณเดินก่อน (หมากดำ)",
+        "act_play_vs_bot_second": "เล่นกับบอท — บอทเดินก่อน (คุณเดินหมากแดง)",
+        "act_play_hvh": "เล่น 2 คน / ย้ายเองทั้ง 2 ฝั่ง (Human vs Human)",
         "act_game_data": "ข้อมูลเกม...",
         "act_demo": "สาธิต (เอนจินแข่งกันเอง)",
         "act_move_now": "เดินทันที!",

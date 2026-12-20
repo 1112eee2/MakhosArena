@@ -12,6 +12,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+import shutil
 import threading
 import time
 from typing import Any, Callable
@@ -19,7 +20,7 @@ from typing import Any, Callable
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from ..analysis import annotate_game
-from ..config import ArenaSettings, ConfigStore, EngineConfig, GlobalOverrides
+from ..config import APP_ROOT, ArenaSettings, ConfigStore, EngineConfig, GlobalOverrides
 from ..core import (
     BLACK,
     RED,
@@ -30,9 +31,27 @@ from ..core import (
 )
 from ..engines import EngineInfo, EngineManager, TimeControl
 from ..pdn import build_pdn_game, parse_pdn_game_at
+from ..presets import discover_bundled_engines
 from ..server import _normalize_tournament_payload
 from ..session import LiveGameSession, format_score_text, turn_int, turn_str
 from ..tournament import TournamentRunner, TournamentSpec, TournamentStore
+
+
+def _engine_executable_exists(cfg: EngineConfig, base: Path = APP_ROOT) -> bool:
+    """Return True if an engine's configured binary/adapter exists on this machine."""
+    if not cfg.enabled:
+        return False
+    if cfg.protocol == "adapter":
+        ap = cfg.resolved_adapter_path(base)
+        return bool(ap and Path(ap).is_file())
+    cmd = cfg.resolved_command(base)
+    if not cmd:
+        return False
+    exe = cmd[0]
+    p = Path(exe)
+    if p.is_file():
+        return True
+    return shutil.which(exe) is not None
 
 
 @dataclass
@@ -147,6 +166,36 @@ class ArenaController(QObject):
         self._replay_timer.timeout.connect(self._on_replay_timer)
         self._replay_direction: int = 1
         self.auto_replay_running: bool = False
+
+        # Auto-bootstrap bundled engines & attach default opponent so users can play immediately
+        self._auto_attach_default_opponent()
+
+    def _pick_default_engine(self) -> EngineConfig | None:
+        engines = self.engine_manager.list_engines()
+        if not engines:
+            bundled = discover_bundled_engines()
+            for cfg in bundled:
+                self.engine_manager.register_engine(cfg)
+            engines = self.engine_manager.list_engines()
+
+        runnable = [e for e in engines if _engine_executable_exists(e)]
+        if not runnable:
+            return None
+        for e in runnable:
+            if (e.metadata or {}).get("source") == "bundled" or "freed" in e.id.lower():
+                return e
+        return runnable[0]
+
+    def _auto_attach_default_opponent(self) -> None:
+        eng = self._pick_default_engine()
+        if eng is None:
+            return
+        self.black_controller = "human"
+        self.red_controller = eng.id
+        self.session.set_game_data(
+            black_name=self._controller_display_name(self.black_controller),
+            white_name=self._controller_display_name(self.red_controller),
+        )
 
     # ------------------------------------------------------------------
     # Background Asyncio Loop Lifecycle
@@ -338,7 +387,9 @@ class ArenaController(QObject):
         )
         self.reset_clocks()
         self.status_message.emit(f"New game ({profile})")
-        return self._emit_game_changed()
+        payload = self._emit_game_changed()
+        self._maybe_trigger_engine_turn()
+        return payload
 
     def _controller_display_name(self, ctrl: str) -> str:
         if not ctrl or ctrl == "human":
@@ -367,6 +418,21 @@ class ArenaController(QObject):
     def undo(self, steps: int = 1) -> dict[str, Any]:
         self.stop_demo()
         self.stop_auto_replay()
+        self.session.undo(steps)
+        return self._emit_game_changed()
+
+    def take_back_turn(self) -> dict[str, Any]:
+        """Undo back to the human player's previous turn (2 plies vs engine, 1 ply otherwise)."""
+        self.stop_demo()
+        self.stop_auto_replay()
+        self.cancel_calculating()
+        steps = 1
+        vs_bot = (self.black_controller == "human") != (self.red_controller == "human")
+        if vs_bot and self.session.total_plies >= 2:
+            cur_turn = "black" if self.session.viewed_state.turn == BLACK else "red"
+            cur_ctrl = self.black_controller if cur_turn == "black" else self.red_controller
+            if cur_ctrl == "human":
+                steps = 2
         self.session.undo(steps)
         return self._emit_game_changed()
 
@@ -1034,6 +1100,102 @@ class ArenaController(QObject):
         )
         self._emit_game_changed(restart_unlocked_analysis=False)
 
+    def play_mode_info(self) -> dict[str, Any]:
+        """Describe current side-controller assignment (hvh | vs_bot_black | vs_bot_red | demo)."""
+        b_h = self.black_controller == "human"
+        r_h = self.red_controller == "human"
+        if b_h and r_h:
+            return {"mode": "hvh", "engine_id": "", "engine_name": ""}
+        if b_h and not r_h:
+            return {
+                "mode": "vs_bot_black",
+                "engine_id": self.red_controller,
+                "engine_name": self._controller_display_name(self.red_controller),
+            }
+        if not b_h and r_h:
+            return {
+                "mode": "vs_bot_red",
+                "engine_id": self.black_controller,
+                "engine_name": self._controller_display_name(self.black_controller),
+            }
+        return {
+            "mode": "demo",
+            "engine_id": self.black_controller,
+            "engine_name": f"{self._controller_display_name(self.black_controller)} vs {self._controller_display_name(self.red_controller)}",
+        }
+
+    def play_vs_engine(
+        self,
+        engine_id: str | None = None,
+        *,
+        human_side: str = "black",
+        reset_game: bool = True,
+    ) -> dict[str, Any]:
+        """Start a Human vs Engine game (human plays ``black``/1st or ``red``/2nd)."""
+        self.stop_demo()
+        self.stop_auto_replay()
+        self.cancel_calculating()
+
+        eid = (engine_id or "").strip()
+        if not eid:
+            # Prefer currently active bot, then slot 1, then default runnable engine
+            for cand in (
+                self.red_controller if self.red_controller != "human" else "",
+                self.black_controller if self.black_controller != "human" else "",
+                self._slot_states[1].engine_id,
+            ):
+                if cand:
+                    cfg = self.engine_manager.get_engine(cand)
+                    if cfg is not None and _engine_executable_exists(cfg):
+                        eid = cand
+                        break
+        if not eid:
+            eng = self._pick_default_engine()
+            if eng is not None:
+                eid = eng.id
+        if not eid:
+            self.error_occurred.emit(
+                "No Engine",
+                "No runnable engine found. Install or discover an engine first (F11).",
+            )
+            return self.get_game_payload()
+
+        side = str(human_side or "black").strip().lower()
+        if side == "red":
+            self.black_controller = eid
+            self.red_controller = "human"
+        else:
+            self.black_controller = "human"
+            self.red_controller = eid
+
+        eng_name = self._controller_display_name(eid)
+        if reset_game:
+            payload = self.new_game()
+        else:
+            self.session.set_game_data(
+                black_name=self._controller_display_name(self.black_controller),
+                white_name=self._controller_display_name(self.red_controller),
+            )
+            payload = self._emit_game_changed(restart_unlocked_analysis=False)
+            self._maybe_trigger_engine_turn()
+        self.status_message.emit(f"Play vs {eng_name}")
+        return payload
+
+    def play_human_vs_human(self, *, reset_game: bool = False) -> dict[str, Any]:
+        """Switch both sides to manual Human vs Human control."""
+        self.stop_demo()
+        self.stop_auto_replay()
+        self.cancel_calculating()
+        self.black_controller = "human"
+        self.red_controller = "human"
+        if reset_game:
+            payload = self.new_game()
+        else:
+            self.session.set_game_data(black_name="Human", white_name="Human")
+            payload = self._emit_game_changed(restart_unlocked_analysis=False)
+        self.status_message.emit("Human vs Human")
+        return payload
+
     def _effective_search_tc(self) -> TimeControl:
         tc = self.time_control
         if tc.mode == "fischer":
@@ -1133,6 +1295,9 @@ class ArenaController(QObject):
         self._cancel_requested = False
         self._clock_running = True
         self._last_clock_monotonic = time.monotonic()
+        self.engine_status_changed.emit(
+            {"slot": slot_key, "engine_id": eid, "state": "thinking", "detail": ""}
+        )
 
         def _on_info(info: EngineInfo) -> None:
             if self._shutdown_done:
@@ -1184,6 +1349,9 @@ class ArenaController(QObject):
 
         def _done(res: dict[str, Any]) -> None:
             self._engine_thinking = False
+            self.engine_status_changed.emit(
+                {"slot": slot_key, "engine_id": eid, "state": "idle", "detail": ""}
+            )
             if self._cancel_requested or self._shutdown_done:
                 return
             mv = res.pop("move")
@@ -1208,6 +1376,9 @@ class ArenaController(QObject):
         def _err(exc: Exception) -> None:
             self._engine_thinking = False
             self.demo_running = False
+            self.engine_status_changed.emit(
+                {"slot": slot_key, "engine_id": eid, "state": "error", "detail": str(exc)}
+            )
             self.error_occurred.emit("Engine Move Failed", str(exc))
 
         self._submit_bg(_work, on_done=_done, on_error=_err)

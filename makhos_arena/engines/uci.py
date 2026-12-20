@@ -184,8 +184,10 @@ class UciDriver(EngineDriver):
                 elif line == "uciok":
                     break
 
-            # Freed's Python UCI wrapper documents non-interruptible search (no go infinite).
-            if "freed" in self.name.lower():
+            # Freed's Python UCI wrapper documents non-interruptible search (no go infinite),
+            # whereas native standalone `freed.exe` / `freed` binaries support true `go infinite`.
+            exe_name = Path(cmd[0]).name.lower() if cmd else ""
+            if "freed" in self.name.lower() and "python" in exe_name:
                 self._supports_infinite = False
 
             # Apply per-engine configured options first, then global overrides.

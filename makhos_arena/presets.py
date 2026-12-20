@@ -7,17 +7,84 @@ arbitrary UCI, TCI, or Python GauntletAdapter engine manually.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import shutil
 import sys
 from typing import Any
 
-from .config import EngineConfig
+from .config import APP_ROOT, RELOC_TOKEN, EngineConfig
 
 DEFAULT_SEARCH_ROOTS = (
     Path(r"D:\sw\b9_wave2"),
     Path(r"D:\ThaiMakhosEngine"),
 )
+
+
+def _default_play_threads() -> int:
+    cpus = os.cpu_count() or 2
+    return max(1, min(4, cpus // 2))
+
+
+def discover_bundled_engines(
+    *,
+    app_root: str | Path | None = None,
+) -> list[EngineConfig]:
+    """Detect zero-Python bundled standalone engines shipped inside ``<AppRoot>/engines/``."""
+    base = Path(app_root).resolve() if app_root is not None else APP_ROOT.resolve()
+    engines_dir = base / "engines"
+    if not engines_dir.is_dir():
+        return []
+
+    found: list[EngineConfig] = []
+    seen_ids: set[str] = set()
+    exe_names = ("freed.exe", "freed") if sys.platform == "win32" else ("freed", "freed.exe")
+
+    candidate_dirs = [
+        ("freed-v2", "Freed V2", engines_dir / "freed-v2"),
+        ("freed", "Freed", engines_dir / "freed"),
+    ]
+    for eid, label, sub in candidate_dirs:
+        if eid in seen_ids or not sub.is_dir():
+            continue
+        exe_path: Path | None = None
+        for ename in exe_names:
+            cand = sub / ename
+            if cand.is_file():
+                exe_path = cand
+                break
+        if exe_path is None:
+            continue
+        rel_sub = sub.relative_to(base).as_posix()
+        rel_exe = exe_path.relative_to(base).as_posix()
+        cmd = [f"{RELOC_TOKEN}/{rel_exe}"]
+        model_path = sub / "model.mknnue"
+        if model_path.is_file():
+            rel_model = model_path.relative_to(base).as_posix()
+            cmd.extend(["--nnue-model", f"{RELOC_TOKEN}/{rel_model}"])
+        found.append(
+            EngineConfig(
+                id=eid,
+                name=label,
+                protocol="uci",
+                command=cmd,
+                working_dir=f"{RELOC_TOKEN}/{rel_sub}",
+                options={
+                    "Threads": _default_play_threads(),
+                    "Hash": 128,
+                    "Rules": "project",
+                    "OwnBook": False,
+                },
+                author="1112eee2",
+                notes="Bundled standalone C17 Multi-ISA NNUE Freed engine (zero-Python)",
+                verified=True,
+                metadata={"source": "bundled"},
+            )
+        )
+        seen_ids.add(eid)
+        break
+
+    return found
 
 
 def discover_local_engines(
@@ -33,7 +100,7 @@ def discover_local_engines(
         py = shutil.which("python") or shutil.which("python3") or "python"
     else:
         py = sys.executable
-    found: list[EngineConfig] = []
+    found: list[EngineConfig] = list(discover_bundled_engines())
 
     # 1. Freed V2 candidate (D:\sw\b9_wave2) via native Makhos-UCI
     f_root = Path(freed_root) if freed_root else Path(r"D:\sw\b9_wave2")

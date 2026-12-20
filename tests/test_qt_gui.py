@@ -281,6 +281,95 @@ class TestNativeQtArenaGUI(unittest.TestCase):
             mock_wb.assert_not_called()
             mock_srv.assert_not_called()
 
+    def test_bundled_engine_discovery_and_play_vs_bot_modes(self) -> None:
+        import sys
+        import time
+
+        from makhos_arena.config import ConfigStore, EngineConfig, RELOC_TOKEN
+        from makhos_arena.presets import discover_bundled_engines
+
+        with tempfile.TemporaryDirectory(prefix="makhos_bundle_test_") as td:
+            root = Path(td)
+            eng_dir = root / "engines" / "freed-v2"
+            eng_dir.mkdir(parents=True)
+            exe_name = "freed.exe" if sys.platform == "win32" else "freed"
+            (eng_dir / exe_name).write_bytes(b"stub")
+            (eng_dir / "model.mknnue").write_bytes(b"stub")
+
+            found = discover_bundled_engines(app_root=root)
+            self.assertEqual(len(found), 1)
+            cfg = found[0]
+            self.assertEqual(cfg.id, "freed-v2")
+            self.assertEqual(cfg.working_dir, f"{RELOC_TOKEN}/engines/freed-v2")
+            self.assertEqual(cfg.command[0], f"{RELOC_TOKEN}/engines/freed-v2/{exe_name}")
+            self.assertIn("--nnue-model", cfg.command)
+
+            # Register a fast mock UCI engine in a fresh data_dir and verify auto-attach + auto-reply
+            mock_script = root / "mock_uci.py"
+            mock_script.write_text(
+                "import sys\n"
+                "move_count = 0\n"
+                "for raw in sys.stdin:\n"
+                "    line = raw.strip()\n"
+                "    if line == 'uci':\n"
+                "        print('id name MockFreed', flush=True)\n"
+                "        print('uciok', flush=True)\n"
+                "    elif line == 'isready':\n"
+                "        print('readyok', flush=True)\n"
+                "    elif line.startswith('position '):\n"
+                "        toks = line.split()\n"
+                "        move_count = len(toks[toks.index('moves') + 1:]) if 'moves' in toks else 0\n"
+                "    elif line.startswith('go '):\n"
+                "        mv = '25-22' if move_count == 0 else '6-10'\n"
+                "        print(f'info depth 1 score cp 0 nodes 1 nps 1000 time 1 pv {mv}', flush=True)\n"
+                "        print(f'bestmove {mv}', flush=True)\n"
+                "    elif line == 'quit':\n"
+                "        break\n",
+                encoding="utf-8",
+            )
+            d_dir = root / "data"
+            store = ConfigStore(data_dir=d_dir)
+            store.upsert_engine(
+                EngineConfig(
+                    id="freed-v2",
+                    name="Freed V2 Mock",
+                    protocol="uci",
+                    command=[sys.executable, "-B", str(mock_script)],
+                    working_dir=str(root),
+                )
+            )
+            ctrl = ArenaController(data_dir=d_dir)
+            try:
+                # Startup auto-attaches Freed V2 as opponent (Human 1st vs Bot 2nd)
+                self.assertEqual(ctrl.black_controller, "human")
+                self.assertEqual(ctrl.red_controller, "freed-v2")
+                self.assertEqual(ctrl.play_mode_info()["mode"], "vs_bot_black")
+
+                # Human makes move 1 -> engine automatically replies!
+                ctrl.make_move_by_notation("25-22")
+                deadline = time.monotonic() + 8.0
+                while ctrl.get_game_payload()["ply"] < 2 and time.monotonic() < deadline:
+                    self.app.processEvents()
+                    time.sleep(0.02)
+                self.assertEqual(ctrl.get_game_payload()["ply"], 2)
+
+                # Switch to Bot Moves 1st (Human plays Red) -> Bot opens automatically!
+                ctrl.play_vs_engine(human_side="red", reset_game=True)
+                self.assertEqual(ctrl.play_mode_info()["mode"], "vs_bot_red")
+                deadline = time.monotonic() + 8.0
+                while ctrl.get_game_payload()["ply"] < 1 and time.monotonic() < deadline:
+                    self.app.processEvents()
+                    time.sleep(0.02)
+                self.assertEqual(ctrl.get_game_payload()["ply"], 1)
+
+                # Switch to Human vs Human
+                ctrl.play_human_vs_human(reset_game=True)
+                self.assertEqual(ctrl.play_mode_info()["mode"], "hvh")
+                self.assertEqual(ctrl.black_controller, "human")
+                self.assertEqual(ctrl.red_controller, "human")
+            finally:
+                ctrl.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

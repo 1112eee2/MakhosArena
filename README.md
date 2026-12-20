@@ -1,6 +1,8 @@
 # MakhosArena
 
-**MakhosArena v0.2.0** is a true **native Qt6 (`PySide6`)** desktop GUI, Universal Engine Manager, PDN/PGN Database, and Concurrent Tournament / Gauntlet / SPRT Studio built specifically for **Thai Makhos (หมากฮอสไทย)** — modeled authentically after classic **Arena Chess GUI 3.5.1**.
+> 🌐 **Language:** **🇺🇸 English** | **[🇹🇭 คู่มือภาษาไทยแบบจับมือสอน — วิธีโหลดไปเล่นกับบอททันที (README_TH.md)](README_TH.md)**
+
+**MakhosArena v0.2.1** is a true **native Qt6 (`PySide6`)** desktop GUI, Universal Engine Manager, PDN/PGN Database, and Concurrent Tournament / Gauntlet / SPRT Studio built specifically for **Thai Makhos (หมากฮอสไทย)** — modeled authentically after classic **Arena Chess GUI 3.5.1**.
 
 No browser wrapper, no Edge/Chrome `--app` shell, and **zero browser right-click menus**: every menu bar, splitter, LCD clock, board canvas, engine analysis dock, dialog, and right-click popup is a native Windows desktop Qt6 widget talking directly in-process to MakhosArena's authoritative Thai Makhos engine (`perft(1..8) = 14,533,014`, mandatory multi-captures, immediate capture removal, flying king-halt, end-of-turn promotion, and `project` / `invincible2` / `tca2025` rulesets).
 
@@ -39,7 +41,8 @@ No browser wrapper, no Edge/Chrome `--app` shell, and **zero browser right-click
 
 ### Portable Windows Executable (Zero Python Required)
 
-Download `MakhosArena-v0.2.0-win-x64.zip`, extract anywhere, and double-click **`MakhosArena.exe`** (launches directly as a native Windows GUI app with zero terminal window and portable `data/` alongside the `.exe`).
+- **All-in-One Play Now (Recommended — includes Freed V2 bot ready to play):** Download **`Freed-v2.0.0-PlayNow-win-x64.zip`** from [Freed Releases](https://github.com/1112eee2/Freed/releases/tag/v2.0.0) (or `MakhosArena-v0.2.1-PlayNow-FreedV2-win-x64.zip`), extract anywhere, and double-click **`MakhosArena.exe`** — Freed V2 is pre-loaded automatically as your opponent (switch sides or switch to 2-player manual mode anytime from **Game → Play Mode** or the toolbar bot icon).
+- **GUI-Only Portable Build:** Download `MakhosArena-v0.2.1-win-x64.zip`, extract anywhere, and double-click **`MakhosArena.exe`** (launches directly as a native Windows GUI app with zero terminal window and portable `data/` alongside the `.exe`).
 
 ### Run from Source
 
