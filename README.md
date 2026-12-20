@@ -2,7 +2,6 @@
 
 **MakhosArena v0.2.0** is a true **native Qt6 (`PySide6`)** desktop GUI, Universal Engine Manager, PDN/PGN Database, and Concurrent Tournament / Gauntlet / SPRT Studio built specifically for **Thai Makhos (หมากฮอสไทย)** — modeled authentically after classic **Arena Chess GUI 3.5.1**.
 
-No browser wrapper, no Edge/Chrome `--app` shell, and **zero browser right-click menus**: every menu bar, splitter, LCD clock, board canvas, engine analysis dock, dialog, and right-click popup is a native Windows desktop Qt6 widget talking directly in-process to MakhosArena's authoritative Thai Makhos engine (`perft(1..8) = 14,533,014`, mandatory multi-captures, immediate capture removal, flying king-halt, end-of-turn promotion, and `project` / `invincible2` / `tca2025` rulesets).
 
 ## Key Features (v0.2.0 Native Qt6 Workstation)
 
