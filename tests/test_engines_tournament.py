@@ -546,5 +546,115 @@ class TestLocalEngineIntegration(unittest.TestCase):
                 mgr.close()
 
 
+class TestBackendHardening(unittest.TestCase):
+    """Regression tests for StdoutLineReader and thread-safe stop_search()."""
+
+    def test_stdout_line_reader_timeout_preserves_order(self) -> None:
+        import queue
+        import threading
+        from makhos_arena.engines.base import EngineTimeoutError, StdoutLineReader
+
+        class _DelayedStream:
+            def __init__(self) -> None:
+                self._items: queue.Queue[str] = queue.Queue()
+
+            def push(self, line: str) -> None:
+                self._items.put(line)
+
+            def readline(self) -> str:
+                return self._items.get()
+
+        stream = _DelayedStream()
+        reader = StdoutLineReader(stream, name="test-reader")
+        try:
+            threads_before = threading.active_count()
+            with self.assertRaises(EngineTimeoutError):
+                reader.readline(0.05)
+            stream.push("line-1\n")
+            stream.push("line-2\n")
+            stream.push("")
+            self.assertEqual(reader.readline(1.0), "line-1\n")
+            self.assertEqual(reader.readline(1.0), "line-2\n")
+            self.assertEqual(reader.readline(1.0), "")
+            self.assertLessEqual(threading.active_count(), threads_before)
+        finally:
+            reader.close()
+
+    def test_uci_stop_search_interrupts_active_go(self) -> None:
+        import threading
+
+        with tempfile.TemporaryDirectory(prefix="makhos_stop_test_") as td:
+            script = Path(td) / "slow_uci.py"
+            script.write_text(
+                textwrap.dedent(
+                    """
+                    import sys, threading
+                    stop_evt = threading.Event()
+                    def reader():
+                        for raw in sys.stdin:
+                            cmd = raw.strip()
+                            if cmd == "uci":
+                                print("id name SlowMock", flush=True)
+                                print("uciok", flush=True)
+                            elif cmd == "isready":
+                                print("readyok", flush=True)
+                            elif cmd.startswith("go "):
+                                stop_evt.clear()
+                                def _search():
+                                    stop_evt.wait(timeout=15.0)
+                                    print("info depth 5 score cp 0 nodes 100 nps 1000 time 100 pv 25-22", flush=True)
+                                    print("bestmove 25-22", flush=True)
+                                threading.Thread(target=_search, daemon=True).start()
+                            elif cmd == "stop":
+                                stop_evt.set()
+                            elif cmd == "quit":
+                                stop_evt.set()
+                                return
+                    reader()
+                    """
+                ),
+                encoding="utf-8",
+            )
+            cfg = EngineConfig(
+                id="slow-mock",
+                name="SlowMock",
+                protocol="uci",
+                command=[sys.executable, "-B", str(script)],
+                working_dir=td,
+            )
+            drv = UciDriver(cfg)
+            result_box: list[object] = []
+            err_box: list[BaseException] = []
+            try:
+                drv.start()
+
+                def _run_go() -> None:
+                    try:
+                        result_box.append(
+                            drv.go(initial_state(), [], TimeControl(mode="movetime", movetime_ms=15000))
+                        )
+                    except BaseException as exc:
+                        err_box.append(exc)
+
+                t0 = time.perf_counter()
+                worker = threading.Thread(target=_run_go, daemon=True)
+                worker.start()
+                deadline = time.perf_counter() + 2.0
+                while not drv._searching.is_set() and time.perf_counter() < deadline:
+                    time.sleep(0.01)
+                time.sleep(0.1)
+                drv.stop_search()
+                worker.join(timeout=2.0)
+                elapsed = time.perf_counter() - t0
+
+                self.assertFalse(worker.is_alive(), "go() did not stop promptly on stop_search()")
+                self.assertEqual(err_box, [])
+                self.assertEqual(len(result_box), 1)
+                self.assertLess(elapsed, 2.0)
+                self.assertEqual(result_box[0].move.notation, "25-22")
+            finally:
+                drv.close()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,9 +1,10 @@
-<#
+﻿<#
 .SYNOPSIS
     Build MakhosArena standalone Windows GUI executable and portable ZIP release.
 #>
 param(
-    [string]$Version = "0.2.0",
+    [string]$Version = "0.2.1",
+    [string]$BundleFreedDir = "",
     [switch]$SkipTests
 )
 
@@ -43,10 +44,75 @@ print(subsystem)
     }
     Write-Host "  PE Subsystem verified: $subsys (IMAGE_SUBSYSTEM_WINDOWS_GUI)"
 
-    Write-Host "[4/5] Copying README.md and LICENSE into portable folder..."
-    Copy-Item -Force (Join-Path $RepoRoot "README.md") (Join-Path $RepoRoot "dist\MakhosArena\README.md")
+    Write-Host "[4/5] Copying README.md, README_TH.md, and LICENSE into portable folder..."
+    $DistDir = Join-Path $RepoRoot "dist\MakhosArena"
+    Copy-Item -Force (Join-Path $RepoRoot "README.md") (Join-Path $DistDir "README.md")
+    if (Test-Path (Join-Path $RepoRoot "README_TH.md")) {
+        Copy-Item -Force (Join-Path $RepoRoot "README_TH.md") (Join-Path $DistDir "README_TH.md")
+    }
     if (Test-Path (Join-Path $RepoRoot "LICENSE")) {
-        Copy-Item -Force (Join-Path $RepoRoot "LICENSE") (Join-Path $RepoRoot "dist\MakhosArena\LICENSE")
+        Copy-Item -Force (Join-Path $RepoRoot "LICENSE") (Join-Path $DistDir "LICENSE")
+    }
+
+    if ($BundleFreedDir) {
+        Write-Host "[4b/5] Bundling standalone Freed V2 engine from $BundleFreedDir..."
+        $FreedSrc = (Resolve-Path -LiteralPath $BundleFreedDir).Path
+        $EngDst = Join-Path $DistDir "engines\freed-v2"
+        New-Item -ItemType Directory -Force -Path $EngDst | Out-Null
+        foreach ($f in @("freed.exe", "model.mknnue", "freed.exe.tune")) {
+            $srcFile = Join-Path $FreedSrc $f
+            if (-not (Test-Path -LiteralPath $srcFile -PathType Leaf)) {
+                throw "Missing required Freed bundle file: $srcFile"
+            }
+            Copy-Item -Force -LiteralPath $srcFile -Destination (Join-Path $EngDst $f)
+        }
+        $DataDst = Join-Path $DistDir "data"
+        New-Item -ItemType Directory -Force -Path $DataDst | Out-Null
+        @'
+import json, sys
+from pathlib import Path
+
+data_dir = Path(sys.argv[1])
+root_dir = Path(sys.argv[2])
+engines = [
+    {
+        "id": "freed-v2",
+        "name": "Freed V2",
+        "protocol": "uci",
+        "command": [
+            "%ArenaPath%/engines/freed-v2/freed.exe",
+            "--nnue-model",
+            "%ArenaPath%/engines/freed-v2/model.mknnue",
+        ],
+        "working_dir": "%ArenaPath%/engines/freed-v2",
+        "options": {"Threads": 4, "Hash": 128, "Rules": "project", "OwnBook": False},
+        "author": "1112eee2",
+        "notes": "Freed V2 standalone C17 Multi-ISA NNUE (zero-Python)",
+        "enabled": True,
+        "verified": True,
+        "metadata": {"source": "bundled"},
+    }
+]
+(data_dir / "engines.json").write_text(json.dumps(engines, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+settings = {
+    "language": "th",
+    "theme": "arena_warm",
+    "default_movetime_ms": 1000,
+    "default_rules_profile": "project",
+}
+(data_dir / "settings.json").write_text(json.dumps(settings, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+guide = (
+    "Freed V2 + MakhosArena — ชุดพร้อมเล่นทันที (ไม่ต้องติดตั้ง Python)\n"
+    "1. แตกไฟล์ ZIP ทั้งโฟลเดอร์ออกมาก่อน\n"
+    "2. ดับเบิลคลิก MakhosArena.exe (หาก SmartScreen เตือน ให้กด More info -> Run anyway)\n"
+    "3. คลิกเดินหมากดำได้เลย บอท Freed V2 จะเดินโต้ตอบให้อัตโนมัติทันที\n"
+    "สลับฝั่งได้ที่เมนู เกม -> โหมดการเล่น หรือไอคอนรูปหุ่นยนต์บนแถบเครื่องมือ\n"
+)
+(root_dir / "วิธีใช้งาน-อ่านก่อนเล่น.txt").write_text(guide, encoding="utf-8")
+'@ | python -B - $DataDst $DistDir
+        if ($LASTEXITCODE -ne 0) { throw "Failed to generate portable data/ files" }
+        $leak = Select-String -Path (Join-Path $DataDst "*.json") -Pattern 'C:\\Python|D:\\sw|D:\\ThaiMakhos|Pinggo'
+        if ($leak) { throw "Hardcoded dev path leak detected in portable data/: $leak" }
     }
 
     Write-Host "[5/5] Creating portable ZIP and SHA256SUMS.txt..."

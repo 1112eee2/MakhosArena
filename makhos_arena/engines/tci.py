@@ -36,11 +36,11 @@ from .base import (
     EngineProtocolError,
     EngineTimeoutError,
     SearchResult,
+    StdoutLineReader,
     TimeControl,
     history_reaches_state,
     parse_info_line,
     parse_uci_option_line,
-    read_line_with_timeout,
     resolve_engine_move,
 )
 
@@ -81,7 +81,10 @@ class TciDriver(EngineDriver):
         self._startup_timeout_sec = float(startup_timeout_sec)
         self._overrides = overrides
         self._proc: subprocess.Popen[str] | None = None
+        self._stdout_reader: StdoutLineReader | None = None
         self._stderr_thread: threading.Thread | None = None
+        self._stdin_lock = threading.Lock()
+        self._searching = threading.Event()
 
     def _drain_stderr(self, stream: Any) -> None:
         try:
@@ -93,22 +96,33 @@ class TciDriver(EngineDriver):
             pass
 
     def _send(self, cmd: str) -> None:
-        if self._proc is None or self._proc.stdin is None:
-            raise EngineProcessError(f"TCI engine {self.engine_id!r} is not running")
-        if self._proc.poll() is not None:
-            raise EngineProcessError(
-                f"TCI engine {self.engine_id!r} exited with code {self._proc.returncode}"
-            )
-        self._record_debug("out", cmd)
-        self._proc.stdin.write(cmd + "\n")
-        self._proc.stdin.flush()
+        with self._stdin_lock:
+            proc = self._proc
+            if proc is None or proc.stdin is None:
+                raise EngineProcessError(f"TCI engine {self.engine_id!r} is not running")
+            if proc.poll() is not None:
+                raise EngineProcessError(
+                    f"TCI engine {self.engine_id!r} exited with code {proc.returncode}"
+                )
+            self._record_debug("out", cmd)
+            proc.stdin.write(cmd + "\n")
+            proc.stdin.flush()
+
+    def _send_stop_best_effort(self) -> None:
+        try:
+            if self.is_running():
+                self._send("stop")
+        except Exception:
+            pass
 
     def _readline(self, timeout_sec: float) -> str:
-        if self._proc is None or self._proc.stdout is None:
+        proc = self._proc
+        reader = self._stdout_reader
+        if proc is None or reader is None:
             raise EngineProcessError(f"TCI engine {self.engine_id!r} stdout unavailable")
-        raw = read_line_with_timeout(self._proc.stdout, timeout_sec)
+        raw = reader.readline(timeout_sec)
         if raw is None or raw == "":
-            rc = self._proc.poll()
+            rc = proc.poll()
             raise EngineProcessError(
                 f"TCI engine {self.engine_id!r} closed stdout (rc={rc})"
             )
@@ -160,6 +174,11 @@ class TciDriver(EngineDriver):
                 env=env,
                 **popen_kwargs,
             )
+            if self._proc.stdout is not None:
+                self._stdout_reader = StdoutLineReader(
+                    self._proc.stdout,
+                    name=f"tci-stdout-{self.engine_id}",
+                )
             if self._proc.stderr is not None:
                 self._stderr_thread = threading.Thread(
                     target=self._drain_stderr,
@@ -269,36 +288,37 @@ class TciDriver(EngineDriver):
             t0 = time.perf_counter()
             self._send_position_unlocked(state, history)
             go_cmd = self._build_go_command(tc, state)
-            self._send(go_cmd)
+            self._searching.set()
+            try:
+                self._send(go_cmd)
 
-            timeout_sec = tc.compute_hard_timeout_sec(state.turn)
-            deadline = time.perf_counter() + timeout_sec
-            infos: list[EngineInfo] = []
-            raw_move = ""
+                timeout_sec = tc.compute_hard_timeout_sec(state.turn)
+                deadline = time.perf_counter() + timeout_sec
+                infos: list[EngineInfo] = []
+                raw_move = ""
 
-            while True:
-                rem = deadline - time.perf_counter()
-                if rem <= 0.0:
-                    try:
-                        self._send("stop")
-                    except Exception:
-                        pass
-                    raise EngineTimeoutError(
-                        f"TCI engine {self.engine_id!r} exceeded hard timeout ({timeout_sec:.1f}s)"
-                    )
-                line = self._readline(rem)
-                if not line:
-                    continue
-                if line.startswith("info "):
-                    parsed = parse_info_line(line, engine_id=self.engine_id, slot=self.slot)
-                    if parsed is not None:
-                        infos.append(parsed)
-                        if on_info is not None:
-                            on_info(parsed)
-                elif line.startswith("bestmove "):
-                    parts = line.split()
-                    raw_move = parts[1] if len(parts) >= 2 else ""
-                    break
+                while True:
+                    rem = deadline - time.perf_counter()
+                    if rem <= 0.0:
+                        self._send_stop_best_effort()
+                        raise EngineTimeoutError(
+                            f"TCI engine {self.engine_id!r} exceeded hard timeout ({timeout_sec:.1f}s)"
+                        )
+                    line = self._readline(rem)
+                    if not line:
+                        continue
+                    if line.startswith("info "):
+                        parsed = parse_info_line(line, engine_id=self.engine_id, slot=self.slot)
+                        if parsed is not None:
+                            infos.append(parsed)
+                            if on_info is not None:
+                                on_info(parsed)
+                    elif line.startswith("bestmove "):
+                        parts = line.split()
+                        raw_move = parts[1] if len(parts) >= 2 else ""
+                        break
+            finally:
+                self._searching.clear()
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
         if not raw_move or raw_move == "(none)":
@@ -392,12 +412,10 @@ class TciDriver(EngineDriver):
     def stop_search(self) -> None:
         self._analysis_stop.set()
         th = self._analysis_thread
+        if self._searching.is_set():
+            self._send_stop_best_effort()
         if th is not None and th.is_alive():
-            if self.is_running():
-                try:
-                    self._send("stop")
-                except Exception:
-                    pass
+            self._send_stop_best_effort()
             th.join(timeout=5.0)
         self._analysis_thread = None
 
@@ -409,6 +427,11 @@ class TciDriver(EngineDriver):
 
     def close(self) -> None:
         self.stop_search()
+        self._searching.clear()
+        reader = self._stdout_reader
+        self._stdout_reader = None
+        if reader is not None:
+            reader.close()
         proc = self._proc
         self._proc = None
         if proc is None:

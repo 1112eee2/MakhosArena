@@ -370,6 +370,66 @@ class TestNativeQtArenaGUI(unittest.TestCase):
             finally:
                 ctrl.shutdown()
 
+    def test_stale_engine_move_discarded_after_new_game(self) -> None:
+        import sys
+        import time
+
+        from makhos_arena.config import ConfigStore, EngineConfig
+
+        with tempfile.TemporaryDirectory(prefix="makhos_stale_test_") as td:
+            root = Path(td)
+            mock_script = root / "delayed_uci.py"
+            mock_script.write_text(
+                "import sys, time\n"
+                "for raw in sys.stdin:\n"
+                "    line = raw.strip()\n"
+                "    if line == 'uci':\n"
+                "        print('id name DelayedMock', flush=True)\n"
+                "        print('uciok', flush=True)\n"
+                "    elif line == 'isready':\n"
+                "        print('readyok', flush=True)\n"
+                "    elif line.startswith('go '):\n"
+                "        time.sleep(0.45)\n"
+                "        print('info depth 2 score cp 0 nodes 10 nps 100 time 450 pv 6-10', flush=True)\n"
+                "        print('bestmove 6-10', flush=True)\n"
+                "    elif line == 'quit':\n"
+                "        break\n",
+                encoding="utf-8",
+            )
+            d_dir = root / "data"
+            store = ConfigStore(data_dir=d_dir)
+            store.upsert_engine(
+                EngineConfig(
+                    id="freed-v2",
+                    name="DelayedMock",
+                    protocol="uci",
+                    command=[sys.executable, "-B", str(mock_script)],
+                    working_dir=str(root),
+                )
+            )
+            ctrl = ArenaController(data_dir=d_dir)
+            try:
+                ctrl.make_move_by_notation("25-22")
+                self.assertEqual(ctrl.get_game_payload()["ply"], 1)
+                time.sleep(0.08)
+                ctrl.new_game()
+                self.assertEqual(ctrl.get_game_payload()["ply"], 0)
+
+                deadline = time.monotonic() + 1.5
+                while time.monotonic() < deadline:
+                    self.app.processEvents()
+                    time.sleep(0.02)
+                self.assertEqual(ctrl.get_game_payload()["ply"], 0)
+            finally:
+                ctrl.shutdown()
+
+    def test_gui_bridge_has_no_server_or_aiohttp_import(self) -> None:
+        bridge_src = (Path(__file__).resolve().parents[1] / "makhos_arena" / "gui" / "bridge.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("from ..server import", bridge_src)
+        self.assertNotIn("import aiohttp", bridge_src)
+
 
 if __name__ == "__main__":
     unittest.main()

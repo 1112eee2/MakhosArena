@@ -30,11 +30,11 @@ from .base import (
     EngineProtocolError,
     EngineTimeoutError,
     SearchResult,
+    StdoutLineReader,
     TimeControl,
     history_reaches_state,
     parse_info_line,
     parse_uci_option_line,
-    read_line_with_timeout,
     resolve_engine_move,
 )
 
@@ -54,7 +54,10 @@ class UciDriver(EngineDriver):
         self._startup_timeout_sec = float(startup_timeout_sec)
         self._overrides = overrides
         self._proc: subprocess.Popen[str] | None = None
+        self._stdout_reader: StdoutLineReader | None = None
         self._stderr_thread: threading.Thread | None = None
+        self._stdin_lock = threading.Lock()
+        self._searching = threading.Event()
         self._supports_infinite: bool = True
         self._applied_options: dict[str, Any] = {}
         self._current_rules_profile: str = "project"
@@ -83,22 +86,33 @@ class UciDriver(EngineDriver):
             pass
 
     def _send(self, cmd: str) -> None:
-        if self._proc is None or self._proc.stdin is None:
-            raise EngineProcessError(f"UCI engine {self.engine_id!r} is not running")
-        if self._proc.poll() is not None:
-            raise EngineProcessError(
-                f"UCI engine {self.engine_id!r} exited with code {self._proc.returncode}"
-            )
-        self._record_debug("out", cmd)
-        self._proc.stdin.write(cmd + "\n")
-        self._proc.stdin.flush()
+        with self._stdin_lock:
+            proc = self._proc
+            if proc is None or proc.stdin is None:
+                raise EngineProcessError(f"UCI engine {self.engine_id!r} is not running")
+            if proc.poll() is not None:
+                raise EngineProcessError(
+                    f"UCI engine {self.engine_id!r} exited with code {proc.returncode}"
+                )
+            self._record_debug("out", cmd)
+            proc.stdin.write(cmd + "\n")
+            proc.stdin.flush()
+
+    def _send_stop_best_effort(self) -> None:
+        try:
+            if self.is_running():
+                self._send("stop")
+        except Exception:
+            pass
 
     def _readline(self, timeout_sec: float) -> str:
-        if self._proc is None or self._proc.stdout is None:
+        proc = self._proc
+        reader = self._stdout_reader
+        if proc is None or reader is None:
             raise EngineProcessError(f"UCI engine {self.engine_id!r} stdout unavailable")
-        raw = read_line_with_timeout(self._proc.stdout, timeout_sec)
+        raw = reader.readline(timeout_sec)
         if raw is None or raw == "":
-            rc = self._proc.poll()
+            rc = proc.poll()
             raise EngineProcessError(
                 f"UCI engine {self.engine_id!r} closed stdout (rc={rc})"
             )
@@ -153,6 +167,11 @@ class UciDriver(EngineDriver):
                 env=env,
                 **popen_kwargs,
             )
+            if self._proc.stdout is not None:
+                self._stdout_reader = StdoutLineReader(
+                    self._proc.stdout,
+                    name=f"uci-stdout-{self.engine_id}",
+                )
             if self._proc.stderr is not None:
                 self._stderr_thread = threading.Thread(
                     target=self._drain_stderr,
@@ -277,51 +296,52 @@ class UciDriver(EngineDriver):
         on_info: Callable[[EngineInfo], None] | None = None,
     ) -> tuple[str, list[EngineInfo], str]:
         self._send_position_unlocked(state, history)
-        self._send(go_cmd)
+        self._searching.set()
+        try:
+            self._send(go_cmd)
 
-        deadline = time.perf_counter() + timeout_sec
-        infos: list[EngineInfo] = []
-        last_wdl: str | None = None
-        last_error: str = ""
-        raw_move = ""
+            deadline = time.perf_counter() + timeout_sec
+            infos: list[EngineInfo] = []
+            last_wdl: str | None = None
+            last_error: str = ""
+            raw_move = ""
 
-        while True:
-            rem = deadline - time.perf_counter()
-            if rem <= 0.0:
-                try:
-                    self._send("stop")
-                except Exception:
-                    pass
-                raise EngineTimeoutError(
-                    f"UCI engine {self.engine_id!r} exceeded hard timeout ({timeout_sec:.1f}s) on '{go_cmd}'"
-                )
-            line = self._readline(rem)
-            if not line:
-                continue
-            if line.startswith("info string error:"):
-                last_error = line[len("info string error:") :].strip()
-                continue
-            if line.startswith("info "):
-                parsed = parse_info_line(line, engine_id=self.engine_id, slot=self.slot)
-                if parsed is not None:
-                    if parsed.wdl and parsed.depth == 0 and not parsed.pv_moves:
-                        last_wdl = parsed.wdl
-                        if infos:
-                            infos[-1].wdl = last_wdl
+            while True:
+                rem = deadline - time.perf_counter()
+                if rem <= 0.0:
+                    self._send_stop_best_effort()
+                    raise EngineTimeoutError(
+                        f"UCI engine {self.engine_id!r} exceeded hard timeout ({timeout_sec:.1f}s) on '{go_cmd}'"
+                    )
+                line = self._readline(rem)
+                if not line:
+                    continue
+                if line.startswith("info string error:"):
+                    last_error = line[len("info string error:") :].strip()
+                    continue
+                if line.startswith("info "):
+                    parsed = parse_info_line(line, engine_id=self.engine_id, slot=self.slot)
+                    if parsed is not None:
+                        if parsed.wdl and parsed.depth == 0 and not parsed.pv_moves:
+                            last_wdl = parsed.wdl
+                            if infos:
+                                infos[-1].wdl = last_wdl
+                                if on_info is not None:
+                                    on_info(infos[-1])
+                        else:
+                            if last_wdl and not parsed.wdl:
+                                parsed.wdl = last_wdl
+                            infos.append(parsed)
                             if on_info is not None:
-                                on_info(infos[-1])
-                    else:
-                        if last_wdl and not parsed.wdl:
-                            parsed.wdl = last_wdl
-                        infos.append(parsed)
-                        if on_info is not None:
-                            on_info(parsed)
-            elif line.startswith("bestmove "):
-                parts = line.split()
-                raw_move = parts[1] if len(parts) >= 2 else ""
-                break
+                                on_info(parsed)
+                elif line.startswith("bestmove "):
+                    parts = line.split()
+                    raw_move = parts[1] if len(parts) >= 2 else ""
+                    break
 
-        return raw_move, infos, last_error
+            return raw_move, infos, last_error
+        finally:
+            self._searching.clear()
 
     def go(
         self,
@@ -490,12 +510,11 @@ class UciDriver(EngineDriver):
     def stop_search(self) -> None:
         self._analysis_stop.set()
         th = self._analysis_thread
+        if self._searching.is_set() and self._supports_infinite:
+            self._send_stop_best_effort()
         if th is not None and th.is_alive():
-            if self._supports_infinite and self.is_running():
-                try:
-                    self._send("stop")
-                except Exception:
-                    pass
+            if self._supports_infinite:
+                self._send_stop_best_effort()
             th.join(timeout=8.0)
         self._analysis_thread = None
 
@@ -507,6 +526,11 @@ class UciDriver(EngineDriver):
 
     def close(self) -> None:
         self.stop_search()
+        self._searching.clear()
+        reader = self._stdout_reader
+        self._stdout_reader = None
+        if reader is not None:
+            reader.close()
         proc = self._proc
         self._proc = None
         if proc is None:
