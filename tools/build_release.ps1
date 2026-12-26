@@ -55,11 +55,11 @@ print(subsystem)
     }
 
     if ($BundleFreedDir) {
-        Write-Host "[4b/5] Bundling standalone Freed V2 engine from $BundleFreedDir..."
+        Write-Host "[4b/5] Bundling standalone Freed V3 engine from $BundleFreedDir..."
         $FreedSrc = (Resolve-Path -LiteralPath $BundleFreedDir).Path
-        $EngDst = Join-Path $DistDir "engines\freed-v2"
+        $EngDst = Join-Path $DistDir "engines\freed-v3"
         New-Item -ItemType Directory -Force -Path $EngDst | Out-Null
-        foreach ($f in @("freed.exe", "model.mknnue", "freed.exe.tune")) {
+        foreach ($f in @("freed.exe", "model.mknnue")) {
             $srcFile = Join-Path $FreedSrc $f
             if (-not (Test-Path -LiteralPath $srcFile -PathType Leaf)) {
                 throw "Missing required Freed bundle file: $srcFile"
@@ -72,28 +72,16 @@ print(subsystem)
 import json, sys
 from pathlib import Path
 
+from makhos_arena.presets import discover_bundled_engines
+
 data_dir = Path(sys.argv[1])
 root_dir = Path(sys.argv[2])
-engines = [
-    {
-        "id": "freed-v2",
-        "name": "Freed V2",
-        "protocol": "uci",
-        "command": [
-            "%ArenaPath%/engines/freed-v2/freed.exe",
-            "--nnue-model",
-            "%ArenaPath%/engines/freed-v2/model.mknnue",
-        ],
-        "working_dir": "%ArenaPath%/engines/freed-v2",
-        "options": {"Threads": 4, "Hash": 128, "Rules": "project", "OwnBook": False},
-        "author": "1112eee2",
-        "notes": "Freed V2 standalone C17 Multi-ISA NNUE (zero-Python)",
-        "enabled": True,
-        "verified": True,
-        "metadata": {"source": "bundled"},
-    }
-]
-(data_dir / "engines.json").write_text(json.dumps(engines, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+engines = discover_bundled_engines(app_root=root_dir)
+if len(engines) != 1 or engines[0].id != "freed-v3":
+    raise SystemExit("Expected a complete Freed V3 bundle")
+engine = engines[0]
+engine.options["Threads"] = 4  # Keep the portable preset independent of the build host.
+(data_dir / "engines.json").write_text(json.dumps([engine.to_dict()], indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 settings = {
     "language": "th",
     "theme": "arena_warm",
@@ -102,10 +90,10 @@ settings = {
 }
 (data_dir / "settings.json").write_text(json.dumps(settings, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 guide = (
-    "Freed V2 + MakhosArena \u2014 \u0e0a\u0e38\u0e14\u0e1e\u0e23\u0e49\u0e2d\u0e21\u0e40\u0e25\u0e48\u0e19\u0e17\u0e31\u0e19\u0e17\u0e35 (\u0e44\u0e21\u0e48\u0e15\u0e49\u0e2d\u0e07\u0e15\u0e34\u0e14\u0e15\u0e31\u0e49\u0e07 Python)\n"
+    "Freed V3 + MakhosArena \u2014 \u0e0a\u0e38\u0e14\u0e1e\u0e23\u0e49\u0e2d\u0e21\u0e40\u0e25\u0e48\u0e19\u0e17\u0e31\u0e19\u0e17\u0e35 (\u0e44\u0e21\u0e48\u0e15\u0e49\u0e2d\u0e07\u0e15\u0e34\u0e14\u0e15\u0e31\u0e49\u0e07 Python)\n"
     "1. \u0e41\u0e15\u0e01\u0e44\u0e1f\u0e25\u0e4c ZIP \u0e17\u0e31\u0e49\u0e07\u0e42\u0e1f\u0e25\u0e40\u0e14\u0e2d\u0e23\u0e4c\u0e2d\u0e2d\u0e01\u0e21\u0e32\u0e01\u0e48\u0e2d\u0e19\n"
     "2. \u0e14\u0e31\u0e1a\u0e40\u0e1a\u0e34\u0e25\u0e04\u0e25\u0e34\u0e01 MakhosArena.exe (\u0e2b\u0e32\u0e01 SmartScreen \u0e40\u0e15\u0e37\u0e2d\u0e19 \u0e43\u0e2b\u0e49\u0e01\u0e14 More info -> Run anyway)\n"
-    "3. \u0e04\u0e25\u0e34\u0e01\u0e40\u0e14\u0e34\u0e19\u0e2b\u0e21\u0e32\u0e01\u0e14\u0e33\u0e44\u0e14\u0e49\u0e40\u0e25\u0e22 \u0e1a\u0e2d\u0e17 Freed V2 \u0e08\u0e30\u0e40\u0e14\u0e34\u0e19\u0e42\u0e15\u0e49\u0e15\u0e2d\u0e1a\u0e43\u0e2b\u0e49\u0e2d\u0e31\u0e15\u0e42\u0e19\u0e21\u0e31\u0e15\u0e34\u0e17\u0e31\u0e19\u0e17\u0e35\n"
+    "3. \u0e04\u0e25\u0e34\u0e01\u0e40\u0e14\u0e34\u0e19\u0e2b\u0e21\u0e32\u0e01\u0e14\u0e33\u0e44\u0e14\u0e49\u0e40\u0e25\u0e22 \u0e1a\u0e2d\u0e17 Freed V3 \u0e08\u0e30\u0e40\u0e14\u0e34\u0e19\u0e42\u0e15\u0e49\u0e15\u0e2d\u0e1a\u0e43\u0e2b\u0e49\u0e2d\u0e31\u0e15\u0e42\u0e19\u0e21\u0e31\u0e15\u0e34\u0e17\u0e31\u0e19\u0e17\u0e35\n"
     "\u0e2a\u0e25\u0e31\u0e1a\u0e1d\u0e31\u0e48\u0e07\u0e44\u0e14\u0e49\u0e17\u0e35\u0e48\u0e40\u0e21\u0e19\u0e39 \u0e40\u0e01\u0e21 -> \u0e42\u0e2b\u0e21\u0e14\u0e01\u0e32\u0e23\u0e40\u0e25\u0e48\u0e19 \u0e2b\u0e23\u0e37\u0e2d\u0e44\u0e2d\u0e04\u0e2d\u0e19\u0e23\u0e39\u0e1b\u0e2b\u0e38\u0e48\u0e19\u0e22\u0e19\u0e15\u0e4c\u0e1a\u0e19\u0e41\u0e16\u0e1a\u0e40\u0e04\u0e23\u0e37\u0e48\u0e2d\u0e07\u0e21\u0e37\u0e2d\n"
 )
 (root_dir / "\u0e27\u0e34\u0e18\u0e35\u0e43\u0e0a\u0e49\u0e07\u0e32\u0e19-\u0e2d\u0e48\u0e32\u0e19\u0e01\u0e48\u0e2d\u0e19\u0e40\u0e25\u0e48\u0e19.txt").write_text(guide, encoding="utf-8")

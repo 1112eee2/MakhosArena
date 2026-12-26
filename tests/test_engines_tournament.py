@@ -48,7 +48,7 @@ from makhos_arena.engines import (
     state_to_tci_fen,
 )
 from makhos_arena.pdn import build_pdn_game, parse_pdn_games
-from makhos_arena.presets import discover_local_engines
+from makhos_arena.presets import discover_bundled_engines, discover_local_engines
 from makhos_arena.tournament import (
     AdjudicationConfig,
     SprtConfig,
@@ -513,14 +513,55 @@ class TestMockDriversAndTournament(unittest.TestCase):
             runner.close()
 
 
+class TestBundledFreed(unittest.TestCase):
+    def test_v3_priority_and_relocation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "หมากฮอส Arena"
+            for folder in ("freed", "freed-v2", "freed-v3"):
+                sub = root / "engines" / folder
+                sub.mkdir(parents=True)
+                (sub / "freed.exe").touch()
+                (sub / "model.mknnue").touch()
+
+            (cfg,) = discover_bundled_engines(app_root=root)
+            self.assertEqual((cfg.id, cfg.name, cfg.protocol), ("freed-v3", "Freed V3", "uci"))
+            self.assertEqual(cfg.metadata["source"], "bundled")
+            self.assertTrue(cfg.verified)
+            self.assertEqual(cfg.options["Rules"], "project")
+            self.assertFalse(cfg.options["OwnBook"])
+
+            moved = root.rename(Path(td) / "Moved Arena")
+            sub = moved / "engines" / "freed-v3"
+            self.assertEqual(cfg.resolved_working_dir(moved), str(sub.resolve()))
+            self.assertEqual(
+                cfg.resolved_command(moved),
+                [str(sub.resolve() / "freed.exe"), "--nnue-model", str(sub.resolve() / "model.mknnue")],
+            )
+
+    def test_incomplete_v3_falls_back_to_legacy_bundles(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for folder in ("freed-v3", "freed-v2", "freed"):
+                sub = root / "engines" / folder
+                sub.mkdir(parents=True)
+                (sub / "freed").touch()
+
+            for folder in ("freed-v2", "freed"):
+                (cfg,) = discover_bundled_engines(app_root=root)
+                self.assertEqual(cfg.id, folder)
+                self.assertEqual(cfg.command, [f"%ArenaPath%/engines/{folder}/freed"])
+                (root / "engines" / folder / "freed").unlink()
+            self.assertEqual(discover_bundled_engines(app_root=root), [])
+
+
 class TestLocalEngineIntegration(unittest.TestCase):
-    """Live verification against local Freed V2 UCI + MakHosFish TCI when present."""
+    """Live verification against local Freed V3 UCI + MakHosFish TCI when present."""
 
     def test_discover_and_verify_real_engines(self) -> None:
         detected = discover_local_engines()
         by_id = {e.id: e for e in detected}
-        if "freed-v2-b9-td2" not in by_id and "makhosfish-e2" not in by_id:
-            self.skipTest("No local Freed V2 or MakHosFish binaries found on this machine")
+        if "freed-v3" not in by_id and "makhosfish-e2" not in by_id:
+            self.skipTest("No local Freed V3 or MakHosFish binaries found on this machine")
 
         with tempfile.TemporaryDirectory() as td:
             mgr = EngineManager(ConfigStore(td))
@@ -529,11 +570,11 @@ class TestLocalEngineIntegration(unittest.TestCase):
                 if "makhosfish-e2" in by_id:
                     res_mhf = mgr.probe_and_verify("makhosfish-e2", movetime_ms=50)
                     self.assertTrue(res_mhf["verified"], f"MakHosFish verify failed: {res_mhf}")
-                if "freed-v2-b9-td2" in by_id:
-                    res_freed = mgr.probe_and_verify("freed-v2-b9-td2", movetime_ms=50)
+                if "freed-v3" in by_id:
+                    res_freed = mgr.probe_and_verify("freed-v3", movetime_ms=50)
                     self.assertTrue(res_freed["verified"], f"Freed verify failed: {res_freed}")
                     # Verify streaming analyze_infinite on Freed UCI
-                    drv = mgr.load_slot("engine1", "freed-v2-b9-td2")
+                    drv = mgr.load_slot("engine1", "freed-v3")
                     infos: list[EngineInfo] = []
                     drv.analyze_infinite(initial_state(), [], on_info=infos.append)
                     deadline = time.perf_counter() + 5.0
