@@ -1,7 +1,7 @@
 """Unified engine protocol abstractions, data models, and info parsers for MakhosArena.
 
 Supports three first-class engine backends:
-1. ``uci``     — Makhos-UCI (Freed V2 and any UCI Thai Makhos engine)
+1. ``uci``     — Makhos-UCI (Freed V3 and any UCI Thai Makhos engine)
 2. ``tci``     — Native TCI v1 (MakHosFish)
 3. ``adapter`` — Python GauntletAdapter plugin bridge (Limakhos, NextMove, AlphaZero, etc.)
 """

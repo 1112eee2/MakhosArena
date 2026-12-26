@@ -69,6 +69,7 @@ def discover_bundled_engines(
     exe_names = ("freed.exe", "freed") if sys.platform == "win32" else ("freed", "freed.exe")
 
     candidate_dirs = [
+        ("freed-v3", "Freed V3", engines_dir / "freed-v3"),
         ("freed-v2", "Freed V2", engines_dir / "freed-v2"),
         ("freed", "Freed", engines_dir / "freed"),
     ]
@@ -90,6 +91,9 @@ def discover_bundled_engines(
         if model_path.is_file():
             rel_model = model_path.relative_to(base).as_posix()
             cmd.extend(["--nnue-model", f"{RELOC_TOKEN}/{rel_model}"])
+        elif eid == "freed-v3":
+            # An incomplete V3 installation must not shadow a working legacy bundle.
+            continue
         found.append(
             EngineConfig(
                 id=eid,

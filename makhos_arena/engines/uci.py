@@ -1,4 +1,4 @@
-"""Makhos-UCI engine driver (Freed V2 native and any UCI Thai Makhos engine).
+"""Makhos-UCI engine driver (Freed V3 native and any UCI Thai Makhos engine).
 
 Features:
 - Full ``uci`` handshake with ``id name`` / ``id author`` / ``option name ...`` discovery.
@@ -6,7 +6,7 @@ Features:
 - Supports ``movetime``, Fischer ``btime/wtime/binc/winc/movestogo``, ``depth``, and ``nodes``.
 - Smooth continuous ``analyze_infinite()``: uses native ``go infinite`` + ``stop`` when
   supported, and automatically falls back to progressive iterative deepening slices
-  (for engines like Freed UCI whose search is non-interruptible) while reusing the
+  (for engines like Freed's legacy Python wrapper) while reusing the
   engine's transposition table across slices.
 - Captures all stdin/stdout/stderr lines into a thread-safe live debug ring buffer.
 """

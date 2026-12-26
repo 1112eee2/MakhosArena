@@ -780,7 +780,7 @@ class AboutDialog(QDialog):
                 "• Reaching the promotion row crowns immediately and ends the turn.<br>"
                 "• Rules profiles: <code>project</code> (80-ply + 3-fold), <code>invincible2</code> (clockless + 3-fold), "
                 "<code>tca2025</code> (32-ply king-only draw).<br><br>"
-                "<b>Supported Engine Protocols:</b> Makhos-UCI (Freed V2), TCI v1 (MakHosFish), Python GauntletAdapter.<br>"
+                "<b>Supported Engine Protocols:</b> Makhos-UCI (Freed V3), TCI v1 (MakHosFish), Python GauntletAdapter.<br>"
                 "<b>Credits:</b> Built for the Thai Makhos engine community with PySide6 Qt6.",
                 "<b>เอนจินกติกาหมากฮอสไทย (makhos_arena.core):</b><br>"
                 "• กระดาน 8×8 ใช้ 32 ช่องสีเข้ม (เลข 1–32) ฝั่งละ 8 ตัว<br>"
@@ -790,7 +790,7 @@ class AboutDialog(QDialog):
                 "• เมื่อเดินถึงแถวเข้าฮอส จะกลายเป็นฮอสและจบตาทันที<br>"
                 "• รองรับกติกา: <code>project</code> (80-ply + เดินซ้ำ 3 ครั้ง), <code>invincible2</code> (ไม่นับนาฬิกา), "
                 "<code>tca2025</code> (ฮอสล้วน 32-ply)<br><br>"
-                "<b>โปรโตคอลเอนจินที่รองรับ:</b> Makhos-UCI (Freed V2), TCI v1 (MakHosFish), Python GauntletAdapter<br>"
+                "<b>โปรโตคอลเอนจินที่รองรับ:</b> Makhos-UCI (Freed V3), TCI v1 (MakHosFish), Python GauntletAdapter<br>"
                 "<b>เครดิต:</b> พัฒนาด้วย PySide6 Qt6 สำหรับชุมชนหมากฮอสไทยและการทดสอบเอนจิน",
             ),
             w,

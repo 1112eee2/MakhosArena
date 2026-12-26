@@ -38,10 +38,10 @@
 
 ## Quick Start
 
-### Portable Windows Executable (Zero Python Required — Freed V2 Included)
+### Portable Windows Executable (Zero Python Required — Freed V3 Included)
 
-- Download **`MakhosArena-v0.2.1-win-x64.zip`** from [MakhosArena Releases](https://github.com/1112eee2/MakhosArena/releases/tag/v0.2.1) (also mirrored as `Freed-v2.0.0-PlayNow-win-x64.zip` on [Freed Releases](https://github.com/1112eee2/Freed/releases/tag/v2.0.0)).
-- Extract the full folder and double-click **`MakhosArena.exe`** — **Freed V2** (`freed.exe` C17 6-Tier Multi-ISA NNUE, zero Python) is bundled and pre-loaded automatically as your opponent!
+- Download **`Freed-v3.0.0-PlayNow-win-x64.zip`** from [Freed v3.0.0](https://github.com/1112eee2/Freed/releases/tag/v3.0.0). Choose **PlayNow** for the GUI and engine together.
+- Extract the entire ZIP to a new folder and double-click **`MakhosArena.exe`**. You play Black and **Freed V3** replies automatically.
 - Switch sides or switch to 2-player manual mode anytime from **Game → Play Mode** or the toolbar bot icon, or add additional UCI/TCI engines via **`F11`**.
 
 ### Run from Source
@@ -61,9 +61,27 @@ python -B -m makhos_arena --headless --port 8765
 ### Build Portable Windows EXE & Run Tests
 
 ```powershell
+python -m pip install -e ".[dev]" pyinstaller
 python -B -m pytest -v
-powershell -ExecutionPolicy Bypass -File .\tools\build_release.ps1 -Version 0.2.0
+# GUI only
+powershell -ExecutionPolicy Bypass -File .\tools\build_release.ps1
 ```
+
+For a PlayNow build, use the **standalone** Windows x64 archive from [Freed v3.0.0](https://github.com/1112eee2/Freed/releases/tag/v3.0.0). Run these commands from the repository root instead of the GUI-only build above.
+
+```powershell
+$zip = "Freed-v3.0.0-win-x64.zip"
+Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/1112eee2/Freed/releases/download/v3.0.0/$zip" -OutFile $zip
+if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne "6a66404e7ce7c57999bb36cbb250cd9a4fb7dccbdce9e0e270530866c1721571") {
+    throw "Unexpected Freed v3.0.0 archive checksum"
+}
+Expand-Archive -LiteralPath $zip -DestinationPath .\build\freed -Force
+powershell -ExecutionPolicy Bypass -File .\tools\build_release.ps1 -BundleFreedDir .\build\freed\Freed-v3.0.0-win-x64
+```
+
+Pass the directory containing `freed.exe` and its matching `model.mknnue`. Both files are copied to `engines/freed-v3/` beside the app, with relocatable paths in `data/engines.json`. No tune file is needed. Discovery prefers a complete V3 bundle and still supports `engines/freed-v2/` and `engines/freed/`.
+
+Both build commands write the same output filename for a given Arena version. Copy the ZIP elsewhere before building another variant.
 
 ## License
 

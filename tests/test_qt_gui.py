@@ -290,7 +290,7 @@ class TestNativeQtArenaGUI(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(prefix="makhos_bundle_test_") as td:
             root = Path(td)
-            eng_dir = root / "engines" / "freed-v2"
+            eng_dir = root / "engines" / "freed-v3"
             eng_dir.mkdir(parents=True)
             exe_name = "freed.exe" if sys.platform == "win32" else "freed"
             (eng_dir / exe_name).write_bytes(b"stub")
@@ -299,9 +299,9 @@ class TestNativeQtArenaGUI(unittest.TestCase):
             found = discover_bundled_engines(app_root=root)
             self.assertEqual(len(found), 1)
             cfg = found[0]
-            self.assertEqual(cfg.id, "freed-v2")
-            self.assertEqual(cfg.working_dir, f"{RELOC_TOKEN}/engines/freed-v2")
-            self.assertEqual(cfg.command[0], f"{RELOC_TOKEN}/engines/freed-v2/{exe_name}")
+            self.assertEqual(cfg.id, "freed-v3")
+            self.assertEqual(cfg.working_dir, f"{RELOC_TOKEN}/engines/freed-v3")
+            self.assertEqual(cfg.command[0], f"{RELOC_TOKEN}/engines/freed-v3/{exe_name}")
             self.assertIn("--nnue-model", cfg.command)
 
             # Register a fast mock UCI engine in a fresh data_dir and verify auto-attach + auto-reply
@@ -331,8 +331,8 @@ class TestNativeQtArenaGUI(unittest.TestCase):
             store = ConfigStore(data_dir=d_dir)
             store.upsert_engine(
                 EngineConfig(
-                    id="freed-v2",
-                    name="Freed V2 Mock",
+                    id="freed-v3",
+                    name="Freed V3 Mock",
                     protocol="uci",
                     command=[sys.executable, "-B", str(mock_script)],
                     working_dir=str(root),
@@ -340,9 +340,9 @@ class TestNativeQtArenaGUI(unittest.TestCase):
             )
             ctrl = ArenaController(data_dir=d_dir)
             try:
-                # Startup auto-attaches Freed V2 as opponent (Human 1st vs Bot 2nd)
+                # Startup auto-attaches Freed V3 as opponent (Human 1st vs Bot 2nd)
                 self.assertEqual(ctrl.black_controller, "human")
-                self.assertEqual(ctrl.red_controller, "freed-v2")
+                self.assertEqual(ctrl.red_controller, "freed-v3")
                 self.assertEqual(ctrl.play_mode_info()["mode"], "vs_bot_black")
 
                 # Human makes move 1 -> engine automatically replies!
@@ -400,7 +400,7 @@ class TestNativeQtArenaGUI(unittest.TestCase):
             store = ConfigStore(data_dir=d_dir)
             store.upsert_engine(
                 EngineConfig(
-                    id="freed-v2",
+                    id="freed-v3",
                     name="DelayedMock",
                     protocol="uci",
                     command=[sys.executable, "-B", str(mock_script)],
