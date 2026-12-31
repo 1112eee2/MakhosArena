@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Build portable Linux/macOS MakhosArena releases with bundled Freed V3.1 embedded NNUE.
+"""Build portable Linux/macOS MakhosArena GUI releases (standalone, zero-Python).
 
 Verifies version parity across pyproject.toml, makhos_arena/__init__.py, and
 tools/build_release.ps1, packages MakhosArena via PyInstaller (--onedir),
-bundles standalone Freed V3.1 into engines/freed-v3.1/freed (plus LICENSE),
-generates clean portable data/engines.json and data/settings.json, runs leak
-and runtime smoke tests, and emits release/MakhosArena-v<Ver>-<platform>.tar.gz
+optionally bundles an external standalone UCI engine if --bundle-freed-dir is
+explicitly passed, generates clean portable data/settings.json, runs leak and
+runtime smoke tests, and emits release/MakhosArena-v<Ver>-<platform>.tar.gz
 plus release/SHA256SUMS-<platform>.txt.
 """
 
@@ -73,69 +73,10 @@ def verify_version_parity(expected: str) -> str:
     return target
 
 
-def write_portable_configs(dist_dir: Path, version: str, has_external_model: bool) -> None:
+def write_portable_configs(dist_dir: Path, version: str, bundled: bool, has_external_model: bool) -> None:
     data_dir = dist_dir / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
 
-    if not has_external_model:
-        eng_entry = {
-            "id": "freed-v3.1.0",
-            "name": "Freed V3.1.0",
-            "protocol": "uci",
-            "command": ["%ArenaPath%/engines/freed-v3.1/freed"],
-            "working_dir": "%ArenaPath%/engines/freed-v3.1",
-            "adapter_path": "",
-            "adapter_kwargs": {},
-            "options": {
-                "Threads": 4,
-                "Hash": 256,
-                "Rules": "project",
-                "OwnBook": False,
-                "NnueFile": "<embedded>",
-            },
-            "env": {},
-            "author": "1112eee2",
-            "notes": "Freed V3.1.0 standalone C17 single-file embedded NNUE (zero-Python)",
-            "enabled": True,
-            "verified": True,
-            "verified_utc": "",
-            "discovered_options": [],
-            "metadata": {"source": "bundled"},
-        }
-        primary = "Freed V3.1.0"
-        emb_note = " (NNUE ฝังในไฟล์เดียว)"
-    else:
-        eng_entry = {
-            "id": "freed-v3",
-            "name": "Freed V3",
-            "protocol": "uci",
-            "command": [
-                "%ArenaPath%/engines/freed-v3.1/freed",
-                "--nnue-model",
-                "%ArenaPath%/engines/freed-v3.1/model.mknnue",
-            ],
-            "working_dir": "%ArenaPath%/engines/freed-v3.1",
-            "adapter_path": "",
-            "adapter_kwargs": {},
-            "options": {
-                "Threads": 4,
-                "Hash": 256,
-                "Rules": "project",
-                "OwnBook": False,
-            },
-            "env": {},
-            "author": "1112eee2",
-            "notes": "Freed standalone C17 Multi-ISA NNUE (zero-Python)",
-            "enabled": True,
-            "verified": True,
-            "verified_utc": "",
-            "discovered_options": [],
-            "metadata": {"source": "bundled"},
-        }
-        primary = "Freed V3"
-        emb_note = ""
-
-    engines_json = json.dumps({"version": 1, "engines": [eng_entry]}, indent=2, ensure_ascii=False) + "\n"
     settings_json = (
         json.dumps(
             {
@@ -149,34 +90,87 @@ def write_portable_configs(dist_dir: Path, version: str, has_external_model: boo
         )
         + "\n"
     )
-    if LEAK_PATTERNS.search(engines_json) or LEAK_PATTERNS.search(settings_json):
-        raise SystemExit("Hardcoded path leak detected in generated portable JSON")
+    if LEAK_PATTERNS.search(settings_json):
+        raise SystemExit("Hardcoded path leak detected in portable settings.json")
     if STATE_LEAK_PATTERNS.search(settings_json):
         raise SystemExit("Window/splitter state leak detected in portable settings.json")
-
-    (data_dir / "engines.json").write_text(engines_json, encoding="utf-8")
     (data_dir / "settings.json").write_text(settings_json, encoding="utf-8")
 
+    if bundled:
+        if not has_external_model:
+            eng_entry = {
+                "id": "freed-v3.1.0",
+                "name": "Freed V3.1.0",
+                "protocol": "uci",
+                "command": ["%ArenaPath%/engines/freed-v3.1/freed"],
+                "working_dir": "%ArenaPath%/engines/freed-v3.1",
+                "adapter_path": "",
+                "adapter_kwargs": {},
+                "options": {
+                    "Threads": 4,
+                    "Hash": 256,
+                    "Rules": "project",
+                    "OwnBook": False,
+                    "NnueFile": "<embedded>",
+                },
+                "env": {},
+                "author": "1112eee2",
+                "notes": "Freed V3.1.0 standalone C17 single-file embedded NNUE (zero-Python)",
+                "enabled": True,
+                "verified": True,
+                "verified_utc": "",
+                "discovered_options": [],
+                "metadata": {"source": "bundled"},
+            }
+        else:
+            eng_entry = {
+                "id": "freed-v3",
+                "name": "Freed V3",
+                "protocol": "uci",
+                "command": [
+                    "%ArenaPath%/engines/freed-v3.1/freed",
+                    "--nnue-model",
+                    "%ArenaPath%/engines/freed-v3.1/model.mknnue",
+                ],
+                "working_dir": "%ArenaPath%/engines/freed-v3.1",
+                "adapter_path": "",
+                "adapter_kwargs": {},
+                "options": {
+                    "Threads": 4,
+                    "Hash": 256,
+                    "Rules": "project",
+                    "OwnBook": False,
+                },
+                "env": {},
+                "author": "1112eee2",
+                "notes": "Freed standalone C17 Multi-ISA NNUE (zero-Python)",
+                "enabled": True,
+                "verified": True,
+                "verified_utc": "",
+                "discovered_options": [],
+                "metadata": {"source": "bundled"},
+            }
+        engines_json = json.dumps({"version": 1, "engines": [eng_entry]}, indent=2, ensure_ascii=False) + "\n"
+        if LEAK_PATTERNS.search(engines_json):
+            raise SystemExit("Hardcoded path leak detected in portable engines.json")
+        (data_dir / "engines.json").write_text(engines_json, encoding="utf-8")
+
     guide = (
-        f"{primary} + MakhosArena v{version} — ชุดพร้อมเล่นทันที (Linux / macOS, ไม่ต้องติดตั้ง Python)\n"
+        f"MakhosArena v{version} — Thai Makhos Desktop GUI (Linux / macOS, standalone)\n"
         "1. แตกไฟล์ .tar.gz ทั้งโฟลเดอร์ออกมาก่อน (tar -xzf MakhosArena-*.tar.gz)\n"
         "2. เปิดเทอร์มินัลในโฟลเดอร์ MakhosArena แล้วรัน ./MakhosArena\n"
         "   (บน macOS หาก Gatekeeper เตือนครั้งแรก ให้คลิกขวา -> Open หรือรัน xattr -dr com.apple.quarantine .)\n"
-        f"3. คลิกเดินหมากดำได้เลย บอท {primary}{emb_note} จะเดินโต้ตอบให้อัตโนมัติทันที\n"
-        "4. สลับฝั่ง/โหมดการเล่นได้ที่เมนู เกม -> โหมดการเล่น หรือไอคอนรูปหุ่นยนต์บนแถบเครื่องมือ\n"
-        "5. ตั้งเวลาคิดกด Ctrl+L | จัดการเอนจิน/ปรับ Threads & Hash กด F11 | เปลี่ยนสีกระดานกด F7\n"
-        "6. เปลี่ยนภาษา ไทย/English ได้ที่เมนู เครื่องมือ (Extras) -> เปลี่ยนภาษา (Choose Language)\n"
+        "3. เพิ่มเอนจิน UCI/TCI (เช่น Freed) ได้ที่กด F11 -> Add Engine แล้วเลือกไฟล์เอนจิน\n"
+        "4. ตั้งเวลาคิดกด Ctrl+L | จัดการเอนจิน/ปรับ Threads & Hash กด F11 | เปลี่ยนสีกระดานกด F7\n"
+        "5. เปลี่ยนภาษา ไทย/English ได้ที่เมนู เครื่องมือ (Extras) -> เปลี่ยนภาษา (Choose Language)\n"
     )
     (dist_dir / "วิธีใช้งาน-อ่านก่อนเล่น.txt").write_text(guide, encoding="utf-8")
 
 
-def smoke_test_bundle(dist_dir: Path, has_external_model: bool) -> None:
+def smoke_test_bundle(dist_dir: Path, bundled: bool, has_external_model: bool) -> None:
     app_bin = dist_dir / "MakhosArena"
-    eng_bin = dist_dir / "engines" / "freed-v3.1" / "freed"
     if not app_bin.is_file():
         raise SystemExit(f"Missing packaged MakhosArena binary: {app_bin}")
-    if not eng_bin.is_file():
-        raise SystemExit(f"Missing bundled Freed binary: {eng_bin}")
 
     # 1. Verify executable bit & --help on frozen MakhosArena binary (offscreen Qt safe)
     env = os.environ.copy()
@@ -189,7 +183,13 @@ def smoke_test_bundle(dist_dir: Path, has_external_model: bool) -> None:
         )
     print("  [smoke] Frozen MakhosArena --help PASS")
 
-    # 2. Verify bundled Freed binary UCI handshake & move generation from isolated working dir
+    if not bundled:
+        return
+
+    eng_bin = dist_dir / "engines" / "freed-v3.1" / "freed"
+    if not eng_bin.is_file():
+        raise SystemExit(f"Missing bundled Freed binary: {eng_bin}")
+
     ver = subprocess.check_output([str(eng_bin), "--version"], text=True).strip()
     print(f"  [smoke] Bundled Freed: {ver}")
     cmd = [str(eng_bin)]
@@ -220,7 +220,6 @@ def smoke_test_bundle(dist_dir: Path, has_external_model: bool) -> None:
         raise SystemExit(f"Expected embedded NNUE load, got:\n{uci_res.stdout}")
     print("  [smoke] Bundled Freed UCI + bestmove PASS")
 
-    # 3. Verify portable engines.json resolves %ArenaPath% to the exact bundled binary
     sys.path.insert(0, str(REPO_ROOT))
     from makhos_arena.config import EngineConfig
 
@@ -246,15 +245,19 @@ def create_tarball(dist_dir: Path, out_tar: Path) -> str:
     with tarfile.open(out_tar, "w:gz") as tf:
         tf.add(dist_dir, arcname="MakhosArena", filter=_filter)
 
-    digest = hashlib.sha256(out_tar.read_bytes()).hexdigest().lower()
-    return digest
+    return hashlib.sha256(out_tar.read_bytes()).hexdigest().lower()
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--version", default="", help="Expected MakhosArena version (defaults to pyproject.toml)")
     ap.add_argument("--platform", default="", help="Platform tag (e.g. linux-x64, linux-arm64, macos-arm64)")
-    ap.add_argument("--bundle-freed-dir", type=Path, required=True, help="Directory containing standalone Freed 'freed' binary (and optional LICENSE)")
+    ap.add_argument(
+        "--bundle-freed-dir",
+        type=Path,
+        default=None,
+        help="Optional directory containing standalone Freed 'freed' binary (omitted for pure MakhosArena builds)",
+    )
     ap.add_argument("--output-dir", type=Path, default=REPO_ROOT / "release")
     ap.add_argument("--skip-tests", action="store_true")
     args = ap.parse_args()
@@ -262,10 +265,14 @@ def main() -> int:
     version = verify_version_parity(args.version)
     plat = args.platform.strip() or detect_platform_tag()
 
-    freed_src = args.bundle_freed_dir.resolve()
-    freed_bin = freed_src / "freed"
-    if not freed_bin.is_file():
-        raise SystemExit(f"Missing required Freed Unix binary: {freed_bin}")
+    bundled = args.bundle_freed_dir is not None
+    freed_src: Path | None = None
+    freed_bin: Path | None = None
+    if bundled:
+        freed_src = args.bundle_freed_dir.resolve()
+        freed_bin = freed_src / "freed"
+        if not freed_bin.is_file():
+            raise SystemExit(f"Missing required Freed Unix binary: {freed_bin}")
 
     if not args.skip_tests:
         print("[1/5] Running headless pytest suite (QT_QPA_PLATFORM=offscreen)...")
@@ -302,31 +309,31 @@ def main() -> int:
             raise SystemExit(f"Expected PyInstaller binary missing: {app_bin}")
         app_bin.chmod(app_bin.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
-        print("[3/5] Copying docs and bundling Freed V3.1 into engines/freed-v3.1/...")
+        print("[3/5] Copying docs and generating clean portable data/...")
         for doc in ("README.md", "README_TH.md", "LICENSE"):
             src = REPO_ROOT / doc
             if src.is_file():
                 shutil.copy2(src, dist_dir / doc)
 
-        eng_dst = dist_dir / "engines" / "freed-v3.1"
-        eng_dst.mkdir(parents=True, exist_ok=True)
-        dst_bin = eng_dst / "freed"
-        shutil.copy2(freed_bin, dst_bin)
-        dst_bin.chmod(dst_bin.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        has_external = False
+        if bundled and freed_src is not None and freed_bin is not None:
+            eng_dst = dist_dir / "engines" / "freed-v3.1"
+            eng_dst.mkdir(parents=True, exist_ok=True)
+            dst_bin = eng_dst / "freed"
+            shutil.copy2(freed_bin, dst_bin)
+            dst_bin.chmod(dst_bin.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+            freed_lic = freed_src / "LICENSE"
+            if freed_lic.is_file():
+                shutil.copy2(freed_lic, eng_dst / "LICENSE")
+            model_file = freed_src / "model.mknnue"
+            has_external = model_file.is_file()
+            if has_external:
+                shutil.copy2(model_file, eng_dst / "model.mknnue")
 
-        freed_lic = freed_src / "LICENSE"
-        if freed_lic.is_file():
-            shutil.copy2(freed_lic, eng_dst / "LICENSE")
+        write_portable_configs(dist_dir, version, bundled, has_external)
 
-        model_file = freed_src / "model.mknnue"
-        has_external = model_file.is_file()
-        if has_external:
-            shutil.copy2(model_file, eng_dst / "model.mknnue")
-
-        write_portable_configs(dist_dir, version, has_external)
-
-        print("[4/5] Running packaged binary + bundled Freed smoke tests...")
-        smoke_test_bundle(dist_dir, has_external)
+        print("[4/5] Running packaged binary smoke tests...")
+        smoke_test_bundle(dist_dir, bundled, has_external)
 
         print("[5/5] Archiving portable .tar.gz and writing SHA256SUMS...")
         archive_name = f"MakhosArena-v{version}-{plat}.tar.gz"
