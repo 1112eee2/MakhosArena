@@ -275,5 +275,194 @@ class AnalysisTests(unittest.TestCase):
         self.assertEqual([p.classification for p in review_async.plies], [p.classification for p in review.plies])
 
 
+class Phase2CorePdnSessionAnalysisStatsRegressions(unittest.TestCase):
+    def test_pdn_symbolic_nags_roundtrip_and_non_nested_comments(self) -> None:
+        symbolic = ["+-", "-+", "=", "+=", "=+", "+/-", "-/+"]
+        moves = ["25-21", "5-9", "21-17", "1-5", "17-13", "6-10", "13x6"]
+        g = pdn.build_pdn_game(
+            moves,
+            nags=symbolic,
+            comments=[
+                "cp:+120 d:14 best:25-21 pv:25-21 5-9",
+                "comment with [Bracket \"Tag\"] inside",
+                "", "", "", "", "",
+            ],
+            result="*",
+        )
+        text = pdn.format_pdn_game(g)
+        parsed = pdn.parse_pdn_game(text)
+        self.assertEqual([m.nag for m in parsed.moves], symbolic)
+        # Ensure `best:` token does not corrupt `pv` parsing
+        self.assertEqual(parsed.moves[0].annotation.get("pv"), "25-21 5-9")
+
+        # Non-nested `{}` comment containing `[Event ...]` plus `;` EOL comments & header-only game
+        multi_raw = (
+            '[Event "Game 1"]\n[Result "1-0"]\n\n'
+            '; semicolon comment with [Event "Fake"] and {brace}\n'
+            '1. 25-22 {brace with [Event "NotNewGame"] and 1-0 inside} 6-10 1-0\n\n'
+            '[Event "Header Only"]\n[Result "*"]\n\n'
+            '[Event "Game 3"]\n[Result "0-1"]\n\n'
+            '1. 26-22 7-11 0-1\n'
+        )
+        games = pdn.parse_pdn_games(multi_raw)
+        self.assertEqual(len(games), 3)
+        self.assertEqual(games[0].tags["Event"], "Game 1")
+        self.assertEqual(len(games[0].moves), 2)
+        self.assertEqual(games[1].tags["Event"], "Header Only")
+        self.assertEqual(len(games[1].moves), 0)
+        self.assertEqual(games[2].tags["Event"], "Game 3")
+        self.assertEqual(len(games[2].moves), 2)
+
+    def test_parse_pdn_fen_reversible_plies_and_pdn_error(self) -> None:
+        st = pdn.parse_pdn_fen("B:BK29:RK4", reversible_plies=17)
+        self.assertEqual(st.reversible_plies, 17)
+        self.assertEqual(st.turn, core.BLACK)
+
+        # Standard PDN 3.0 FEN ("W:W..." / "B:W...") with reversible_plies
+        st_pdn3 = pdn.parse_pdn_fen("W:W25,26:B6,7", reversible_plies=9)
+        self.assertEqual(st_pdn3.reversible_plies, 9)
+
+        # Malformed square numbers / invalid FEN must raise PdnError (not ValueError)
+        for bad_fen in ("B:BM99:RM6", "W:Wabc:B6", "INVALID_FEN", "W:W0:B1"):
+            with self.assertRaises(pdn.PdnError, msg=f"Expected PdnError for {bad_fen!r}"):
+                pdn.parse_pdn_fen(bad_fen)
+
+    def test_session_post_terminal_load_cut_beginning_and_exports(self) -> None:
+        from makhos_arena.session import LiveGameSession
+
+        sess = LiveGameSession()
+        # Set king-only position at reversible_plies=31 under tca2025 -> 1 quiet move hits 32-ply king-only draw
+        sess.set_position_fen("B:BK29:RK4", rules_profile="tca2025", reversible_plies=31)
+        self.assertEqual(sess.current.reversible_plies, 31)
+        mv0 = core.legal_moves(sess.current)[0]
+        sess.apply(mv0)
+        self.assertTrue(sess.to_payload()["terminal"])
+
+        # Applying another move post-terminal must be rejected
+        mv1 = core.legal_moves(sess.current)[0]
+        with self.assertRaises(ValueError):
+            sess.apply(mv1)
+
+        # Ongoing export_pdn omits Termination tag
+        sess2 = LiveGameSession()
+        sess2.reset(rules_profile="project")
+        sess2.apply(core.resolve_move_by_notation(sess2.current, "25-22"))
+        pdn_ongoing = sess2.export_pdn()
+        self.assertNotIn("[Termination ", pdn_ongoing)
+
+        # load_pdn_game populates time_ms and depth from move comments
+        g = pdn.build_pdn_game(
+            ["25-22", "6-10", "22-18"],
+            comments=["cp:+25 d:14 t:180ms", "cp:-15 d:13 t:210ms", "cp:+40 d:15 t:95ms"],
+            result="*",
+        )
+        sess2.load_pdn_game(g)
+        pmoves = sess2.to_payload()["moves"]
+        self.assertEqual(pmoves[0]["depth"], 14)
+        self.assertEqual(pmoves[0]["time_ms"], 180)
+        self.assertEqual(pmoves[1]["depth"], 13)
+        self.assertEqual(pmoves[1]["time_ms"], 210)
+
+        # cut_beginning rebases start_state.ply == 0 and keeps remaining moves valid
+        sess2.cut_beginning(2)
+        self.assertEqual(sess2.start_state.ply, 0)
+        self.assertEqual(len(sess2.moves), 1)
+        self.assertEqual(sess2.moves[0].notation, "22-18")
+
+        # RED-first notation uses `1...`
+        sess3 = LiveGameSession()
+        sess3.set_position_fen("R:BM25:RM6", rules_profile="project", reversible_plies=3)
+        self.assertEqual(sess3.start_state.reversible_plies, 3)
+        sess3.apply(core.legal_moves(sess3.current)[0])
+        self.assertTrue(sess3.export_notation_text().startswith("1... "))
+
+    def test_analysis_forwards_rules_profile_and_start_state_and_recovers(self) -> None:
+        seen_calls: list[dict] = []
+
+        class _RecordingEngine:
+            def __init__(self, fail_on_call: int | None = None) -> None:
+                self._n = 0
+                self._fail_on_call = fail_on_call
+
+            def go(
+                self,
+                state: core.State,
+                history: list[core.Move],
+                tc: dict,
+                *,
+                rules_profile: str = "project",
+                start_state: core.State | None = None,
+            ) -> _StubResult:
+                self._n += 1
+                seen_calls.append(
+                    {
+                        "rules_profile": rules_profile,
+                        "start_state": start_state,
+                        "hist_len": len(history),
+                    }
+                )
+                if self._fail_on_call is not None and self._n == self._fail_on_call:
+                    raise RuntimeError("simulated transient engine failure")
+                mv = core.legal_moves(state)[0]
+                return _StubResult(best_move=mv, score_cp=15, pv_moves=(mv.notation,))
+
+        custom_start = core.parse_position("B:BM25,26:RM6,7", reversible_plies=4)
+        game = pdn.build_pdn_game(
+            ["25-22", "6-10"],
+            start=custom_start,
+            rules_profile="tca2025",
+            result="*",
+        )
+        eng = _RecordingEngine()
+        review = analysis.annotate_game(game, eng, movetime_ms=20)
+        self.assertEqual(len(review.plies), 2)
+        self.assertGreaterEqual(len(seen_calls), 2)
+        self.assertTrue(all(c["rules_profile"] == "tca2025" for c in seen_calls))
+        self.assertTrue(all(c["start_state"] == custom_start for c in seen_calls))
+
+        # Invalid sides rejected
+        with self.assertRaises(ValueError):
+            analysis.annotate_game(game, eng, sides="invalid_side")
+
+        # Per-ply exception on pos 0 recovered cleanly -> remaining ply (pos 1->2) still annotated
+        flaky = _RecordingEngine(fail_on_call=1)
+        review_rec = analysis.annotate_game(game, flaky, movetime_ms=20)
+        self.assertEqual(len(review_rec.plies), 1)
+        self.assertEqual(review_rec.plies[0].ply, 2)
+
+    def test_stats_sprt_validation_and_degenerate_match_stats(self) -> None:
+        import math
+
+        for bad_kw in (
+            {"alpha": 0.0},
+            {"alpha": 1.0},
+            {"alpha": -0.1},
+            {"beta": 0.0},
+            {"beta": 1.0},
+            {"elo0": 10.0, "elo1": 10.0},
+            {"elo0": 15.0, "elo1": 5.0},
+        ):
+            with self.assertRaises(ValueError, msg=f"compute_sprt accepted {bad_kw}"):
+                stats.compute_sprt([0, 2, 10, 3, 0], **bad_kw)
+
+        # Degenerate 100% with extra_single_scores -> finite Wilson fallback (no ZeroDivision/NaN)
+        st100 = stats.compute_match_stats([(1.0, 1.0)] * 10, extra_single_scores=(1.0,))
+        self.assertEqual(st100["score_pct"], 100.0)
+        self.assertIsNotNone(st100["elo_lb95"])
+        self.assertTrue(math.isfinite(st100["elo_lb95"]))
+
+        # Degenerate 0% with extra_single_scores -> finite Wilson fallback
+        st0 = stats.compute_match_stats([(0.0, 0.0)] * 10, extra_single_scores=(0.0,))
+        self.assertEqual(st0["score_pct"], 0.0)
+        self.assertIsNotNone(st0["elo_ub95"])
+        self.assertTrue(math.isfinite(st0["elo_ub95"]))
+
+        # Many 100% pairs + a single loss -> finite Elo & CI (no inf/nan)
+        st_one_loss = stats.compute_match_stats([(1.0, 1.0)] * 20, extra_single_scores=(0.0,))
+        self.assertTrue(math.isfinite(st_one_loss["elo"]))
+        self.assertIsNotNone(st_one_loss["elo_ci95"])
+        self.assertTrue(math.isfinite(st_one_loss["elo_ci95"]))
+
+
 if __name__ == "__main__":
     unittest.main()

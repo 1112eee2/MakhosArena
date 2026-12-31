@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import logging
 import threading
 import time
 from typing import Any, Callable, Sequence
@@ -23,11 +24,36 @@ from ..core import (
 )
 from ..presets import discover_local_engines
 from .adapter_driver import AdapterDriver
-from .base import EngineDriver, EngineInfo, SearchResult, TimeControl
+from .base import (
+    GLOBAL_OVERRIDE_EVAL_KEYS,
+    GLOBAL_OVERRIDE_OPTION_KEYS,
+    GLOBAL_OVERRIDE_TB_KEYS,
+    EngineDriver,
+    EngineInfo,
+    SearchResult,
+    TimeControl,
+)
 from .tci import TciDriver
 from .uci import UciDriver
 
+logger = logging.getLogger(__name__)
+
 MAX_CONCURRENT_SLOTS = 4
+INTERNAL_PLAY_SLOTS = frozenset({"play_black", "play_white", "play_hint"})
+_PROBE_EXCLUDED_META_KEYS = frozenset(
+    {
+        "id",
+        "engine_id",
+        "name",
+        "author",
+        "protocol",
+        "threads",
+        "applied_options",
+        "options",
+        "running",
+        "slot",
+    }
+)
 
 
 def create_driver(
@@ -93,6 +119,7 @@ class EngineManager:
         self.store = store or ConfigStore()
         self._lock = threading.RLock()
         self._slots: dict[str, EngineDriver] = {}
+        self._loading_slots: set[str] = set()
         self._debug_listeners: list[Callable[[dict[str, Any]], None]] = []
 
     # ------------------------------------------------------------------
@@ -105,10 +132,28 @@ class EngineManager:
         return self.store.get_engine(engine_id)
 
     def register_engine(self, data: EngineConfig | dict[str, Any]) -> EngineConfig:
-        cfg = data if isinstance(data, EngineConfig) else EngineConfig.from_dict(data)
+        if isinstance(data, EngineConfig):
+            cfg = data
+        else:
+            raw_id = str(data.get("id", "")).strip()
+            cfg = EngineConfig.from_dict(data)
+            if not raw_id:
+                existing_ids = {e.id for e in self.store.load_engines()}
+                if cfg.id in existing_ids:
+                    base = cfg.id
+                    suffix = 2
+                    while f"{base}-{suffix}" in existing_ids:
+                        suffix += 1
+                    cfg.id = f"{base}-{suffix}"
         return self.store.upsert_engine(cfg)
 
-    def update_engine(self, engine_id: str, patch: dict[str, Any]) -> EngineConfig:
+    def update_engine(
+        self,
+        engine_id: str,
+        patch: dict[str, Any],
+        *,
+        replace_options: bool = False,
+    ) -> EngineConfig:
         existing = self.store.get_engine(engine_id)
         if existing is None:
             raise KeyError(f"Unknown engine_id: {engine_id!r}")
@@ -117,19 +162,30 @@ class EngineManager:
             if k == "id":
                 continue
             if k in ("options", "adapter_kwargs", "env", "metadata") and isinstance(v, dict):
-                sub = dict(merged.get(k) or {})
-                sub.update(v)
-                merged[k] = sub
+                if replace_options and k in ("options", "adapter_kwargs"):
+                    merged[k] = dict(v)
+                else:
+                    sub = dict(merged.get(k) or {})
+                    sub.update(v)
+                    merged[k] = sub
             else:
                 merged[k] = v
         updated = EngineConfig.from_dict(merged)
         return self.store.upsert_engine(updated)
 
     def delete_engine(self, engine_id: str) -> bool:
+        to_close: list[EngineDriver] = []
         with self._lock:
             for slot, drv in list(self._slots.items()):
                 if drv.engine_id == engine_id:
-                    self.unload_slot(slot)
+                    popped = self._slots.pop(slot, None)
+                    if popped is not None:
+                        to_close.append(popped)
+        for drv in to_close:
+            try:
+                drv.close()
+            except Exception as exc:
+                logger.warning("Failed to close driver %s during delete: %s", drv.engine_id, exc)
         return self.store.delete_engine(engine_id)
 
     def auto_discover(
@@ -238,7 +294,7 @@ class EngineManager:
                     **{
                         k: v
                         for k, v in meta.items()
-                        if k not in ("options", "running", "slot")
+                        if k not in _PROBE_EXCLUDED_META_KEYS
                     },
                 },
             }
@@ -281,27 +337,157 @@ class EngineManager:
         *,
         use_global_overrides: bool = True,
     ) -> EngineDriver:
+        old_drv: EngineDriver | None = None
         with self._lock:
             existing = self._slots.get(slot)
             if existing is not None:
                 if existing.engine_id == engine_id and existing.is_running():
                     return existing
-                self.unload_slot(slot)
 
-            if len(self._slots) >= MAX_CONCURRENT_SLOTS:
-                raise RuntimeError(
-                    f"Maximum concurrent engine slots ({MAX_CONCURRENT_SLOTS}) reached; "
-                    f"unload a slot first (active: {list(self._slots.keys())})"
+            # Enforce MAX_CONCURRENT_SLOTS on user analysis slots only, so Play/Hint/Demo
+            # never collide with or get blocked by analysis slots 1..4.
+            if slot not in INTERNAL_PLAY_SLOTS:
+                user_slots = sorted(
+                    (set(self._slots) | self._loading_slots)
+                    - INTERNAL_PLAY_SLOTS
+                    - {slot}
                 )
+                if len(user_slots) >= MAX_CONCURRENT_SLOTS:
+                    raise RuntimeError(
+                        f"Maximum concurrent engine slots ({MAX_CONCURRENT_SLOTS}) reached; "
+                        f"unload a slot first (active: {user_slots})"
+                    )
 
+            old_drv = self._slots.pop(slot, None)
+            self._loading_slots.add(slot)
+            listeners = list(self._debug_listeners)
+
+        if old_drv is not None:
+            try:
+                old_drv.close()
+            except Exception as exc:
+                logger.warning("Failed to close previous driver in slot %s: %s", slot, exc)
+
+        drv: EngineDriver | None = None
+        displaced: EngineDriver | None = None
+        try:
             drv = self.spawn_driver(
                 engine_id, slot=slot, use_global_overrides=use_global_overrides
             )
-            for cb in self._debug_listeners:
+            for cb in listeners:
                 drv.add_debug_listener(cb)
             drv.start()
-            self._slots[slot] = drv
-            return drv
+
+            with self._lock:
+                self._loading_slots.discard(slot)
+                for cb in self._debug_listeners:
+                    drv.add_debug_listener(cb)
+                displaced = self._slots.get(slot)
+                self._slots[slot] = drv
+        except BaseException:
+            with self._lock:
+                self._loading_slots.discard(slot)
+            if drv is not None:
+                try:
+                    drv.close()
+                except Exception as close_exc:
+                    logger.warning("Failed to close engine %s after start error: %s", engine_id, close_exc)
+            raise
+
+        if displaced is not None and displaced is not drv:
+            try:
+                displaced.close()
+            except Exception as exc:
+                logger.warning("Failed to close displaced driver in slot %s: %s", slot, exc)
+
+        # Persist newly discovered UCI/TCI options to registry so Configure Options
+        # works immediately even before manually running Verify.
+        if drv.options:
+            try:
+                cfg = self.store.get_engine(engine_id)
+                discovered = [o.to_dict() for o in drv.options]
+                if cfg is not None and cfg.discovered_options != discovered:
+                    self.update_engine(engine_id, {"discovered_options": discovered})
+            except Exception as exc:
+                logger.warning("Failed to persist discovered options for %s: %s", engine_id, exc)
+        return drv
+
+    def apply_options_to_loaded_engine(
+        self,
+        engine_id: str,
+        options: dict[str, Any],
+        *,
+        overrides: GlobalOverrides | None = None,
+    ) -> list[str]:
+        """Push updated per-engine UCI/TCI options to all running slots of ``engine_id``."""
+        with self._lock:
+            targets = [
+                (slot, drv)
+                for slot, drv in self._slots.items()
+                if drv.engine_id == engine_id and drv.is_running()
+            ]
+        eff_ovr = overrides if overrides is not None else self.store.load_settings().global_overrides
+        ovr_keys: set[str] = set()
+        if eff_ovr and eff_ovr.enabled:
+            if eff_ovr.hash_mb is not None:
+                ovr_keys.add("hash")
+            if eff_ovr.threads is not None:
+                ovr_keys.add("threads")
+            if eff_ovr.own_book is not None:
+                ovr_keys.add("ownbook")
+            if str(getattr(eff_ovr, "tb_dir", "") or "").strip():
+                ovr_keys.update(GLOBAL_OVERRIDE_TB_KEYS)
+            if str(getattr(eff_ovr, "eval_file", "") or "").strip():
+                ovr_keys.update(GLOBAL_OVERRIDE_EVAL_KEYS)
+            if eff_ovr.rules_profile:
+                ovr_keys.add("rules")
+
+        updated_slots: list[str] = []
+        for slot, drv in targets:
+            try:
+                drv.config.options.update(options)
+                for k, v in options.items():
+                    if k.strip().lower() in ovr_keys:
+                        continue
+                    drv.set_option(k, v)
+                updated_slots.append(slot)
+            except Exception as exc:
+                logger.warning("Failed to apply options to slot %s (%s): %s", slot, engine_id, exc)
+        return updated_slots
+
+    def reload_slots_for_engine(self, engine_id: str) -> list[str]:
+        """Unload all running slots using ``engine_id`` so next use spawns with updated config."""
+        with self._lock:
+            slots = [slot for slot, drv in self._slots.items() if drv.engine_id == engine_id]
+        for slot in slots:
+            self.unload_slot(slot)
+        return slots
+
+    def apply_global_overrides_to_loaded(self, overrides: GlobalOverrides) -> list[str]:
+        """Immediately apply (or revert) global overrides on every running engine slot."""
+        with self._lock:
+            targets = [(slot, drv) for slot, drv in self._slots.items() if drv.is_running()]
+        affected: list[str] = []
+        for slot, drv in targets:
+            try:
+                cfg = self.store.get_engine(drv.engine_id)
+                if cfg is not None:
+                    drv.config = cfg
+                if hasattr(drv, "_overrides"):
+                    drv._overrides = overrides
+                if overrides.enabled:
+                    drv.apply_overrides(overrides)
+                else:
+                    drv.restore_override_options(cfg, keys=GLOBAL_OVERRIDE_OPTION_KEYS)
+                affected.append(slot)
+            except Exception as exc:
+                logger.warning(
+                    "Failed to apply global overrides to slot %s (%s): %s",
+                    slot,
+                    drv.engine_id,
+                    exc,
+                )
+        return affected
 
     def get_slot(self, slot: str) -> EngineDriver | None:
         with self._lock:
@@ -320,8 +506,8 @@ class EngineManager:
         for drv in drivers:
             try:
                 drv.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed to close driver %s during unload_all: %s", drv.engine_id, exc)
 
     def slot_status(self) -> dict[str, dict[str, Any]]:
         with self._lock:
@@ -336,6 +522,7 @@ class EngineManager:
         multipv: int = 1,
         on_info: Callable[[EngineInfo], None] | None = None,
         rules_profile: str = "project",
+        start_state: State | None = None,
     ) -> None:
         drv = self.get_slot(slot)
         if drv is None:
@@ -346,6 +533,7 @@ class EngineManager:
             multipv=multipv,
             on_info=on_info,
             rules_profile=rules_profile,
+            start_state=start_state,
         )
 
     def stop_analysis(self, slot: str | None = None) -> None:
@@ -367,6 +555,7 @@ class EngineManager:
         *,
         on_info: Callable[[EngineInfo], None] | None = None,
         rules_profile: str = "project",
+        start_state: State | None = None,
     ) -> SearchResult:
         drv = self.get_slot(slot)
         if drv is None:
@@ -377,6 +566,7 @@ class EngineManager:
             TimeControl.coerce(tc),
             on_info=on_info,
             rules_profile=rules_profile,
+            start_state=start_state,
         )
 
     def send_raw(self, slot: str, cmd: str) -> None:
@@ -418,6 +608,12 @@ class EngineManager:
             drv = self.spawn_driver(engine_id, slot="speedtest", use_global_overrides=True)
             try:
                 drv.start()
+                # Warm up thread pool & large hash table pages before timed benchmark
+                if int(movetime_ms) >= 400:
+                    try:
+                        drv.go(st, [], TimeControl(mode="depth", depth=1), rules_profile="project")
+                    except Exception:
+                        pass
                 drv.new_game("project")
                 tc = TimeControl(mode="movetime", movetime_ms=max(100, int(movetime_ms)))
                 sr = drv.go(st, [], tc, rules_profile="project")
@@ -428,6 +624,7 @@ class EngineManager:
                     "engine_id": engine_id,
                     "name": drv.name,
                     "protocol": drv.protocol,
+                    "threads": getattr(drv, "_active_threads", 1),
                     "movetime_ms": tc.movetime_ms,
                     "elapsed_ms": round(sr.elapsed_ms, 2),
                     "depth": sr.info.depth,

@@ -1,4 +1,3 @@
-# D:\MakhosArena\makhos_arena\gui\board_widget.py
 """Native Qt6 Thai Makhos 8x8 Board, Evaluation Bar, Player Bars & Navigation Bar.
 
 Replicates Arena 3.5.1's `BrettPanel` hierarchy:
@@ -23,7 +22,6 @@ from PySide6.QtCore import (
     QPoint,
     QPointF,
     QRectF,
-    QSize,
     Qt,
     QVariantAnimation,
     Signal,
@@ -31,14 +29,12 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
-    QBrush,
     QColor,
     QContextMenuEvent,
     QFont,
     QLinearGradient,
     QMouseEvent,
     QPainter,
-    QPainterPath,
     QPen,
     QPolygonF,
     QRadialGradient,
@@ -273,7 +269,7 @@ class PlayerBarWidget(QFrame):
     def __init__(self, side: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("arenaBevelPanel")
-        self.setFixedHeight(23)
+        self.setMinimumHeight(24)
         self._side = side  # "black" or "red"
         self._theme = get_theme("arena_warm")
         self._active = False
@@ -378,7 +374,7 @@ class BoardNavBarWidget(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("arenaBevelPanel")
-        self.setFixedHeight(37)
+        self.setMinimumHeight(37)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(4, 2, 4, 2)
         layout.setSpacing(3)
@@ -394,12 +390,13 @@ class BoardNavBarWidget(QFrame):
         self.btn_edit = _PowerNavButton(tr("btn_edit"), "Set-up a Position (Ctrl+B)")
 
         for b in (self.btn_first, self.btn_prev, self.btn_next, self.btn_last):
-            b.setFixedSize(32, 29)
-        self.btn_play.setFixedSize(56, 29)
-        self.btn_demo.setFixedSize(50, 29)
-        self.btn_analyze.setFixedSize(64, 29)
+            b.setMinimumSize(30, 29)
+        self.btn_play.setMinimumSize(52, 29)
+        self.btn_demo.setMinimumSize(50, 29)
+        self.btn_demo.setCheckable(True)
+        self.btn_analyze.setMinimumSize(60, 29)
         self.btn_analyze.setCheckable(True)
-        self.btn_edit.setFixedSize(64, 29)
+        self.btn_edit.setMinimumSize(60, 29)
 
         for b in (
             self.btn_first,
@@ -451,7 +448,7 @@ class BoardNavBarWidget(QFrame):
 
     def retranslate(self) -> None:
         self.btn_play.setText(tr("btn_start"))
-        self.btn_demo.setText(tr("btn_demo"))
+        self.btn_demo.setText(tr("btn_stop") if self.btn_demo.isChecked() else tr("btn_demo"))
         self.btn_analyze.setText(tr("btn_analyze"))
         self.btn_edit.setText(tr("btn_edit"))
 
@@ -459,6 +456,12 @@ class BoardNavBarWidget(QFrame):
         self.btn_analyze.blockSignals(True)
         self.btn_analyze.setChecked(active)
         self.btn_analyze.blockSignals(False)
+
+    def set_demo_running(self, active: bool) -> None:
+        self.btn_demo.blockSignals(True)
+        self.btn_demo.setChecked(bool(active))
+        self.btn_demo.setText(tr("btn_stop") if active else tr("btn_demo"))
+        self.btn_demo.blockSignals(False)
 
 
 class MakhosBoardWidget(QWidget):
@@ -853,10 +856,10 @@ class MakhosBoardWidget(QWidget):
                 path = self._pv_arrows[slot_num]
                 col = QColor(engine_color(slot_num))
                 self._draw_path_arrow(p, path, col, inner, sq_size, width_scale=0.10, alpha=165)
-            if self._hint_arrow:
-                self._draw_path_arrow(
-                    p, self._hint_arrow, QColor("#FFD43B"), inner, sq_size, width_scale=0.11, alpha=205
-                )
+        if self._hint_arrow:
+            self._draw_path_arrow(
+                p, self._hint_arrow, QColor("#FFD43B"), inner, sq_size, width_scale=0.11, alpha=205
+            )
 
         # 12. Floating dragged piece under cursor
         if self._dragging and self._drag_origin_sq is not None and self._drag_cursor_pos is not None:
@@ -1242,6 +1245,9 @@ class BoardContainerWidget(QWidget):
 
     def set_analyzing(self, active: bool) -> None:
         self.nav_bar.set_analyzing(active)
+
+    def set_demo_running(self, active: bool) -> None:
+        self.nav_bar.set_demo_running(active)
 
     def _fmt_ms(self, ms: int) -> str:
         total_sec = max(0, int(ms) // 1000)

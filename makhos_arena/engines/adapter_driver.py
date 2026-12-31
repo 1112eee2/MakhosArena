@@ -22,10 +22,14 @@ from .base import (
     EngineInfo,
     EngineProcessError,
     EngineProtocolError,
+    EngineTimeoutError,
     SearchResult,
     TimeControl,
     resolve_engine_move,
 )
+
+_MODULE_IMPORT_LOCK = threading.Lock()
+_LOADED_MODULES: dict[tuple[str, int], Any] = {}
 
 
 def _convert_state_for_adapter(
@@ -73,12 +77,13 @@ class AdapterDriver(EngineDriver):
     ) -> None:
         super().__init__(config, slot=slot)
         self._overrides = overrides
+        self._runtime_kwargs: dict[str, Any] = dict(config.adapter_kwargs)
         self._module: Any = None
         self._adapter: Any = None
         self._adapter_meta: dict[str, Any] = {}
 
     def _build_kwargs(self) -> dict[str, Any]:
-        kwargs = dict(self.config.adapter_kwargs)
+        kwargs = dict(self._runtime_kwargs)
         # Apply compatible global overrides (e.g. threads) without breaking adapters that don't take them
         if self._overrides and self._overrides.enabled:
             if self._overrides.threads is not None and "threads" in kwargs:
@@ -98,19 +103,28 @@ class AdapterDriver(EngineDriver):
             if not path.is_file():
                 raise FileNotFoundError(f"Adapter script not found: {path}")
 
-            parent = str(path.parent)
-            grandparent = str(path.parent.parent)
-            for p in (grandparent, parent):
-                if p not in sys.path:
-                    sys.path.insert(0, p)
+            mtime_ns = path.stat().st_mtime_ns
+            cache_key = (str(path), mtime_ns)
+            with _MODULE_IMPORT_LOCK:
+                module = _LOADED_MODULES.get(cache_key)
+                if module is None:
+                    parent = str(path.parent)
+                    grandparent = str(path.parent.parent)
+                    for p in (grandparent, parent):
+                        if p not in sys.path:
+                            sys.path.insert(0, p)
 
-            mod_name = f"makhos_arena_plugin_{self.engine_id.replace('-', '_')}_{abs(hash(str(path))) % 100000}"
-            spec = importlib.util.spec_from_file_location(mod_name, str(path))
-            if spec is None or spec.loader is None:
-                raise ImportError(f"Failed to load adapter module spec from {path}")
-            module = importlib.util.module_from_spec(spec)
-            sys.modules[mod_name] = module
-            spec.loader.exec_module(module)
+                    mod_name = (
+                        f"makhos_arena_plugin_{self.engine_id.replace('-', '_')}_"
+                        f"{abs(hash((str(path), mtime_ns))) % 1000000}"
+                    )
+                    spec = importlib.util.spec_from_file_location(mod_name, str(path))
+                    if spec is None or spec.loader is None:
+                        raise ImportError(f"Failed to load adapter module spec from {path}")
+                    module = importlib.util.module_from_spec(spec)
+                    sys.modules[mod_name] = module
+                    spec.loader.exec_module(module)
+                    _LOADED_MODULES[cache_key] = module
 
             factory = getattr(module, "create_adapter", None)
             if not callable(factory):
@@ -139,8 +153,28 @@ class AdapterDriver(EngineDriver):
         return self._adapter is not None
 
     def set_option(self, name: str, value: Any) -> None:
+        self._runtime_kwargs[name] = value
         self._record_debug("sys", f"adapter option recorded: {name}={value}")
-        self.config.adapter_kwargs[name] = value
+        ad = self._adapter
+        if ad is not None:
+            setter = getattr(ad, "set_option", None)
+            if callable(setter):
+                try:
+                    setter(name, value)
+                except Exception as exc:
+                    self._record_debug("sys", f"adapter set_option({name!r}) failed: {exc}")
+
+    def apply_overrides(
+        self,
+        overrides: GlobalOverrides | None,
+        *,
+        rules_profile: str = "project",
+    ) -> None:
+        del rules_profile
+        self._overrides = overrides
+        if overrides and overrides.enabled and overrides.threads is not None:
+            if "threads" in self._runtime_kwargs:
+                self.set_option("threads", int(overrides.threads))
 
     def new_game(self, rules_profile: str = "project") -> None:
         del rules_profile
@@ -213,17 +247,17 @@ class AdapterDriver(EngineDriver):
             info.nps = int(info.nodes * 1000.0 / max(1.0, elapsed_ms))
         return info
 
-    def go(
+    def _go_unlocked(
         self,
         state: State,
         history: Sequence[Move],
         tc: TimeControl | dict[str, Any],
         on_info: Callable[[EngineInfo], None] | None = None,
         rules_profile: str = "project",
+        start_state: State | None = None,
     ) -> SearchResult:
-        del rules_profile
+        del rules_profile, start_state
         tc = TimeControl.coerce(tc)
-        self.stop_search()
         legal = legal_moves(state)
         if not legal:
             raise EngineProtocolError("go() called on terminal state with no legal moves")
@@ -231,12 +265,39 @@ class AdapterDriver(EngineDriver):
         with self._io_lock:
             if not self.is_running():
                 self.start()
-            assert self._adapter is not None
+            adapter = self._adapter
+            assert adapter is not None
             mt_ms = max(1, int(tc.effective_movetime_ms(state.turn)))
+            timeout_sec = tc.compute_hard_timeout_sec(state.turn)
             a_state, a_hist = _convert_state_for_adapter(self._module, state, history)
             self._record_debug("out", f"choose_move(movetime_ms={mt_ms}, ply={state.ply})")
             t0 = time.perf_counter()
-            raw_mv = self._adapter.choose_move(a_state, mt_ms, a_hist)
+
+            result_box: list[Any] = []
+            err_box: list[BaseException] = []
+            done_evt = threading.Event()
+
+            def _invoke() -> None:
+                try:
+                    result_box.append(adapter.choose_move(a_state, mt_ms, a_hist))
+                except BaseException as exc:
+                    err_box.append(exc)
+                finally:
+                    done_evt.set()
+
+            worker = threading.Thread(
+                target=_invoke,
+                name=f"adapter-go-{self.engine_id}",
+                daemon=True,
+            )
+            worker.start()
+            if not done_evt.wait(timeout=timeout_sec):
+                raise EngineTimeoutError(
+                    f"Adapter engine {self.engine_id!r} exceeded hard timeout ({timeout_sec:.1f}s)"
+                )
+            if err_box:
+                raise err_box[0]
+            raw_mv = result_box[0]
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
         raw_notation = getattr(raw_mv, "notation", str(raw_mv))
@@ -256,6 +317,25 @@ class AdapterDriver(EngineDriver):
             info_lines=[info],
         )
 
+    def go(
+        self,
+        state: State,
+        history: Sequence[Move],
+        tc: TimeControl | dict[str, Any],
+        on_info: Callable[[EngineInfo], None] | None = None,
+        rules_profile: str = "project",
+        start_state: State | None = None,
+    ) -> SearchResult:
+        self.stop_search()
+        return self._go_unlocked(
+            state,
+            history,
+            tc,
+            on_info=on_info,
+            rules_profile=rules_profile,
+            start_state=start_state,
+        )
+
     def analyze_infinite(
         self,
         state: State,
@@ -263,8 +343,9 @@ class AdapterDriver(EngineDriver):
         multipv: int = 1,
         on_info: Callable[[EngineInfo], None] | None = None,
         rules_profile: str = "project",
+        start_state: State | None = None,
     ) -> None:
-        del multipv, rules_profile
+        del multipv
         self.stop_search()
         if not legal_moves(state):
             return
@@ -279,11 +360,13 @@ class AdapterDriver(EngineDriver):
                 if self._analysis_stop.is_set() or not self.is_running():
                     break
                 try:
-                    self.go(
+                    self._go_unlocked(
                         state,
                         history,
                         TimeControl(mode="movetime", movetime_ms=ms),
                         on_info=on_info,
+                        rules_profile=rules_profile,
+                        start_state=start_state,
                     )
                 except Exception as exc:
                     self._record_debug("sys", f"adapter analyze ended: {exc}")
@@ -299,9 +382,10 @@ class AdapterDriver(EngineDriver):
     def stop_search(self) -> None:
         self._analysis_stop.set()
         th = self._analysis_thread
-        if th is not None and th.is_alive():
+        if th is not None and th is not threading.current_thread() and th.is_alive():
             th.join(timeout=5.0)
-        self._analysis_thread = None
+        if th is not threading.current_thread():
+            self._analysis_thread = None
 
     def send_raw(self, cmd: str) -> None:
         self._record_debug(
@@ -310,9 +394,10 @@ class AdapterDriver(EngineDriver):
         )
 
     def metadata(self) -> dict[str, Any]:
-        base = super().metadata()
-        base.update(self._adapter_meta)
-        return base
+        return {
+            **self._adapter_meta,
+            **super().metadata(),
+        }
 
     def close(self) -> None:
         self.stop_search()

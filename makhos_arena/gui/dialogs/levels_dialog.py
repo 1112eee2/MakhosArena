@@ -26,11 +26,7 @@ from PySide6.QtWidgets import (
 
 from ...config import default_preferred_levels
 from ...engines import TimeControl
-from ..i18n import get_language, tr
-
-
-def _bi(en: str, th: str) -> str:
-    return th if get_language() == "th" else en
+from ..i18n import bi, tr
 
 
 class LevelsDialog(QDialog):
@@ -61,16 +57,16 @@ class LevelsDialog(QDialog):
         top_row = QHBoxLayout()
         top_row.setSpacing(8)
 
-        mode_box = QGroupBox(_bi("Mode", "โหมดเวลา"), self)
+        mode_box = QGroupBox(bi("Mode", "โหมดเวลา"), self)
         mode_lay = QVBoxLayout(mode_box)
         mode_lay.setSpacing(5)
         self._mode_group = QButtonGroup(self)
         mode_labels = [
-            (_bi("Time per Move", "เวลาต่อตาเดิน"), "movetime"),
-            (_bi("Blitz / Increment", "นาฬิกาจับเวลา (Blitz/Inc)"), "fischer"),
-            (_bi("Fixed Search Depth", "กำหนดความลึก (Depth)"), "depth"),
-            (_bi("Infinite Analysis", "ไม่จำกัดเวลา (Infinite)"), "infinite"),
-            (_bi("Fixed Nodes", "กำหนดจำนวนโหนด (Nodes)"), "nodes"),
+            (bi("Time per Move", "เวลาต่อตาเดิน"), "movetime"),
+            (bi("Blitz / Increment", "นาฬิกาจับเวลา (Blitz/Inc)"), "fischer"),
+            (bi("Fixed Search Depth", "กำหนดความลึก (Depth)"), "depth"),
+            (bi("Infinite Analysis", "ไม่จำกัดเวลา (Infinite)"), "infinite"),
+            (bi("Fixed Nodes", "กำหนดจำนวนโหนด (Nodes)"), "nodes"),
         ]
         self._mode_radios: dict[str, QRadioButton] = {}
         for idx, (lbl, key) in enumerate(mode_labels):
@@ -93,7 +89,7 @@ class LevelsDialog(QDialog):
         root.addLayout(top_row)
 
         # Bottom: Preferred Levels (1..8)
-        pref_box = QGroupBox(_bi("Preferred Levels (1-8)", "ระดับเวลาที่ใช้บ่อย (1-8)"), self)
+        pref_box = QGroupBox(bi("Preferred Levels (1-8)", "ระดับเวลาที่ใช้บ่อย (1-8)"), self)
         pref_lay = QHBoxLayout(pref_box)
         pref_lay.setContentsMargins(6, 8, 6, 6)
         self.pref_list = QListWidget(pref_box)
@@ -104,11 +100,11 @@ class LevelsDialog(QDialog):
 
         pref_btns = QVBoxLayout()
         pref_btns.setSpacing(4)
-        self.btn_load_preset = QPushButton(_bi("Load Preset", "โหลดค่านี้"), pref_box)
+        self.btn_load_preset = QPushButton(bi("Load Preset", "โหลดค่านี้"), pref_box)
         self.btn_load_preset.clicked.connect(self._load_selected_preset)
-        self.btn_save_preset = QPushButton(_bi("Save to Slot", "บันทึกทับช่องนี้"), pref_box)
+        self.btn_save_preset = QPushButton(bi("Save to Slot", "บันทึกทับช่องนี้"), pref_box)
         self.btn_save_preset.clicked.connect(self._save_current_to_preset)
-        self.btn_reset_presets = QPushButton(_bi("Reset Defaults", "คืนค่าเริ่มต้น"), pref_box)
+        self.btn_reset_presets = QPushButton(bi("Reset Defaults", "คืนค่าเริ่มต้น"), pref_box)
         self.btn_reset_presets.clicked.connect(self._reset_presets)
         pref_btns.addWidget(self.btn_load_preset)
         pref_btns.addWidget(self.btn_save_preset)
@@ -139,7 +135,7 @@ class LevelsDialog(QDialog):
     # Mode Pages
     # ------------------------------------------------------------------
     def _build_movetime_page(self) -> QWidget:
-        box = QGroupBox(_bi("Time per Move", "เวลาต่อตาเดิน"), self)
+        box = QGroupBox(bi("Time per Move", "เวลาต่อตาเดิน"), self)
         form = QFormLayout(box)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
         self.sp_movetime_ms = QSpinBox(box)
@@ -158,12 +154,12 @@ class LevelsDialog(QDialog):
         self.sp_movetime_ms.valueChanged.connect(self._sync_ms_to_sec)
         self.sp_movetime_sec.valueChanged.connect(self._sync_sec_to_ms)
 
-        form.addRow(_bi("Milliseconds:", "มิลลิวินาที:"), self.sp_movetime_ms)
-        form.addRow(_bi("Seconds:", "วินาที:"), self.sp_movetime_sec)
+        form.addRow(bi("Milliseconds:", "มิลลิวินาที:"), self.sp_movetime_ms)
+        form.addRow(bi("Seconds:", "วินาที:"), self.sp_movetime_sec)
         return box
 
     def _build_blitz_page(self) -> QWidget:
-        box = QGroupBox(_bi("Blitz / Fischer Increment", "เวลาพื้นฐาน + เพิ่มเวลาต่อตา"), self)
+        box = QGroupBox(bi("Blitz / Fischer Increment", "เวลาพื้นฐาน + เพิ่มเวลาต่อตา"), self)
         form = QFormLayout(box)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
 
@@ -184,27 +180,27 @@ class LevelsDialog(QDialog):
         self.sp_inc_sec.setSuffix(" s")
         self.sp_inc_sec.setValue(2.0)
 
-        form.addRow(_bi("Base Minutes:", "เวลาหลัก (นาที):"), self.sp_base_min)
-        form.addRow(_bi("Base Seconds:", "เวลาหลัก (วินาที):"), self.sp_base_sec)
-        form.addRow(_bi("Increment / Move:", "เพิ่มเวลาต่อตา:"), self.sp_inc_sec)
+        form.addRow(bi("Base Minutes:", "เวลาหลัก (นาที):"), self.sp_base_min)
+        form.addRow(bi("Base Seconds:", "เวลาหลัก (วินาที):"), self.sp_base_sec)
+        form.addRow(bi("Increment / Move:", "เพิ่มเวลาต่อตา:"), self.sp_inc_sec)
         return box
 
     def _build_depth_page(self) -> QWidget:
-        box = QGroupBox(_bi("Fixed Search Depth", "กำหนดความลึกการค้นหา"), self)
+        box = QGroupBox(bi("Fixed Search Depth", "กำหนดความลึกการค้นหา"), self)
         form = QFormLayout(box)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
         self.sp_depth = QSpinBox(box)
         self.sp_depth.setRange(1, 64)
         self.sp_depth.setValue(10)
-        self.sp_depth.setSuffix(_bi(" plies", " ชั้น (ply)"))
-        form.addRow(_bi("Search Depth:", "ความลึก:"), self.sp_depth)
+        self.sp_depth.setSuffix(bi(" plies", " ชั้น (ply)"))
+        form.addRow(bi("Search Depth:", "ความลึก:"), self.sp_depth)
         return box
 
     def _build_infinite_page(self) -> QWidget:
-        box = QGroupBox(_bi("Infinite Mode", "โหมดวิเคราะห์ไม่จำกัดเวลา"), self)
+        box = QGroupBox(bi("Infinite Mode", "โหมดวิเคราะห์ไม่จำกัดเวลา"), self)
         lay = QVBoxLayout(box)
         lbl = QLabel(
-            _bi(
+            bi(
                 "Engine analyzes indefinitely until stopped or 'Move Now!' (Ctrl+Z) is triggered.",
                 "เอนจินจะคำนวณต่อเนื่องโดยไม่จำกัดเวลา จนกว่าจะกดหยุดหรือ 'เดินทันที!' (Ctrl+Z)",
             ),
@@ -216,14 +212,14 @@ class LevelsDialog(QDialog):
         return box
 
     def _build_nodes_page(self) -> QWidget:
-        box = QGroupBox(_bi("Fixed Nodes Budget", "กำหนดจำนวนโหนดสูงสุด"), self)
+        box = QGroupBox(bi("Fixed Nodes Budget", "กำหนดจำนวนโหนดสูงสุด"), self)
         form = QFormLayout(box)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
         self.sp_nodes = QSpinBox(box)
         self.sp_nodes.setRange(100, 1_000_000_000)
         self.sp_nodes.setSingleStep(10_000)
         self.sp_nodes.setValue(100_000)
-        form.addRow(_bi("Nodes:", "จำนวนโหนด:"), self.sp_nodes)
+        form.addRow(bi("Nodes:", "จำนวนโหนด:"), self.sp_nodes)
         return box
 
     # ------------------------------------------------------------------

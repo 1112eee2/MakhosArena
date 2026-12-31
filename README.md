@@ -2,12 +2,17 @@
 
 > 🌐 **Language:** **🇺🇸 English** | **[🇹🇭 คู่มือภาษาไทยแบบจับมือสอน — วิธีโหลดไปเล่นกับบอททันที (README_TH.md)](README_TH.md)**
 
-**MakhosArena v0.2.1** is a true **native Qt6 (`PySide6`)** desktop GUI, Universal Engine Manager, PDN/PGN Database, and Concurrent Tournament / Gauntlet / SPRT Studio built specifically for **Thai Makhos (หมากฮอสไทย)** — modeled authentically after classic **Arena Chess GUI 3.5.1**.
+**MakhosArena v0.2.2** is a true **native Qt6 (`PySide6`)** desktop GUI, Universal Engine Manager, PDN/PGN Database, and Concurrent Tournament / Gauntlet / SPRT Studio built specifically for **Thai Makhos (หมากฮอสไทย)** — modeled authentically after classic **Arena Chess GUI 3.5.1**.
 
+## What's New in v0.2.2
 
-## Key Features (v0.2.0 Native Qt6 Workstation)
+- **Freed V3.1.0 Single-File Embedded NNUE Ready (+ Full Freed V2 Compatibility):** Portable builds and auto-discovery support single-file `freed.exe` with embedded NNUE (`NnueFile: "<embedded>"`, no separate `.mknnue` model required) while remaining 100% compatible with multi-file Freed V2, native TCI v1 (`MakHosFish`), and Python `GauntletAdapter` engines.
+- **Engine & Desktop Stability Hardening:** Persistent stdout readers, real `stop_search` cancellation, generation-guarded game transitions, thread-safe GUI controller & modeless dialog lifecycle fixes, structured logging, and hardened local server routing.
+- **Slimmer Portable Packaging & Cross-Platform CI:** Automatic submodule collection (`collect_submodules`), pruned unused Qt6 binaries/translations (`opengl32sw.dll`, `Qt6Network.dll`, `.qm` files), clean portable config generation, version-parity checks, and multi-version CI testing (Python 3.11–3.13 + headless Qt + JS syntax checks).
 
-- ** Architecture:**
+## Key Features (v0.2.2 Native Qt6 Workstation)
+
+- **Authentic Arena 3.5.1 Architecture:**
   - Native OS menu bar with all Arena top-level menus (`File`, `PDN/PGN`, `EPD`, `Game`, `Position`, `Levels`, `Engines`, `Book`, `Options`, `Extras`, `Help`), customizable `27px` toolbar, `20px` 5-panel status bar, and draggable persisted splitters (Board Left/Right, Clocks Top/Bottom, Analysis Top/Bottom, 1- or 2-column analysis, Toolbar Top/Left).
   - **100% Native Right-Click Context Menus** on every pane: Board (`BrettPopupMenu`), Clocks (`UhrenPopupMenu`), Move List (`ZuglistePopupMenu`), Permanent Eval Graph (`StatistiPopupMenu`), Opening/FEN strip (`EroeffPopupMenu`), Engine Output boxes (`EnginePopupMenu`), Temp scratchpad (`AblagePopupMenu`), Toolbar (`ToolbarPopupMenu`), and Status Bar (`ModusPopupMenu`), plus Arena right-click power actions on navigation buttons (`±10` / `±5` moves, Stop, Demo).
   - **3 Built-in Desktop Themes + Bilingual TH / EN (Instant Switch):**
@@ -38,17 +43,19 @@
 
 ## Quick Start
 
-### Portable Windows Executable (Zero Python Required — Freed V2 Included)
+### Portable Windows Executable (Zero Python Required — Freed V3.1.0 Included)
 
-- Download **`MakhosArena-v0.2.1-win-x64.zip`** from [MakhosArena Releases](https://github.com/1112eee2/MakhosArena/releases/tag/v0.2.1) (also mirrored as `Freed-v2.0.0-PlayNow-win-x64.zip` on [Freed Releases](https://github.com/1112eee2/Freed/releases/tag/v2.0.0)).
-- Extract the full folder and double-click **`MakhosArena.exe`** — **Freed V2** (`freed.exe` C17 6-Tier Multi-ISA NNUE, zero Python) is bundled and pre-loaded automatically as your opponent!
-- Switch sides or switch to 2-player manual mode anytime from **Game → Play Mode** or the toolbar bot icon, or add additional UCI/TCI engines via **`F11`**.
+- Download **`MakhosArena-v0.2.2-win-x64.zip`** from [MakhosArena Releases](https://github.com/1112eee2/MakhosArena/releases/tag/v0.2.2) (also compatible with standalone **Freed V3.1.0** and legacy **Freed V2** builds from [Freed Releases](https://github.com/1112eee2/Freed/releases)).
+- Extract the full folder and double-click **`MakhosArena.exe`** — **Freed V3.1.0** (`freed.exe` C17 single-file embedded NNUE, zero Python) is bundled and pre-loaded automatically as your opponent!
+- Switch sides or switch to 2-player manual mode anytime from **Game → Play Mode** or the toolbar bot icon, or add **Freed V2** / other UCI & TCI engines via **`F11`**.
 
 ### Run from Source
 
 ```powershell
-# Install dependencies (Python 3.11+)
-pip install PySide6-Essentials aiohttp
+# Install runtime dependencies (Python 3.11+)
+pip install -e .
+# Or with dev & release tooling:
+pip install -e ".[dev,release]"
 
 # Launch native Qt6 desktop workstation
 .\run_arena.ps1
@@ -61,8 +68,18 @@ python -B -m makhos_arena --headless --port 8765
 ### Build Portable Windows EXE & Run Tests
 
 ```powershell
+# Run full test suite headlessly
+$env:QT_QPA_PLATFORM = "offscreen"
 python -B -m pytest -v
-powershell -ExecutionPolicy Bypass -File .\tools\build_release.ps1 -Version 0.2.0
+
+# Build standalone portable EXE + ZIP (without bundled engine)
+powershell -ExecutionPolicy Bypass -File .\tools\build_release.ps1 -Version 0.2.2
+
+# Build portable PlayNow ZIP bundling single-file Freed V3.1.0 (embedded NNUE)
+powershell -ExecutionPolicy Bypass -File .\tools\build_release.ps1 -Version 0.2.2 -BundleFreedDir .\engines\freed-v3.1
+
+# Optional: bundle both Freed V3.1.0 and Freed V2 compatibility engine
+powershell -ExecutionPolicy Bypass -File .\tools\build_release.ps1 -Version 0.2.2 -BundleFreedDir .\engines\freed-v3.1 -BundleFreedV2Dir <path-to-freed-v2>
 ```
 
 ## License

@@ -71,9 +71,25 @@ _ANNOTATION_TIME_RE = re.compile(
 _ANNOTATION_NODES_RE = re.compile(r"(?:^|\s)n:(\d+)\b", re.IGNORECASE)
 _ANNOTATION_WDL_RE = re.compile(r"(?:^|\s)wdl:([A-Za-z0-9_-]+)\b", re.IGNORECASE)
 _ANNOTATION_PV_RE = re.compile(
-    r"(?:^|\s)pv:([0-9xX -]+?)(?=\s+(?:cp:|d:|n:|t:|wdl:|eval:)|$)",
+    r"(?:^|\s)pv:(\d+(?:-\d+|(?:[xX]\d+)+)(?:\s+\d+(?:-\d+|(?:[xX]\d+)+))*)",
     re.IGNORECASE,
 )
+_SYMBOLIC_NAGS: tuple[str, ...] = (
+    "!!",
+    "??",
+    "!?",
+    "?!",
+    "+/-",
+    "-/+",
+    "+-",
+    "-+",
+    "+=",
+    "=+",
+    "!",
+    "?",
+    "=",
+)
+_SYMBOLIC_NAG_SET = frozenset(_SYMBOLIC_NAGS)
 
 
 class PdnError(ValueError):
@@ -426,7 +442,10 @@ def parse_pdn_fen(fen: str, *, reversible_plies: int = 0) -> State:
             piece = king_piece if king else man_piece
             if "-" in tok:
                 lo_s, hi_s = tok.split("-", 1)
-                lo, hi = int(lo_s), int(hi_s)
+                try:
+                    lo, hi = int(lo_s), int(hi_s)
+                except ValueError as exc:
+                    raise PdnError(f"invalid square range in FEN: {item!r}") from exc
                 if not (1 <= lo <= 32 and 1 <= hi <= 32):
                     raise PdnError(f"square range out of 1..32 in FEN: {item!r}")
                 step = 1 if lo <= hi else -1
@@ -435,7 +454,10 @@ def parse_pdn_fen(fen: str, *, reversible_plies: int = 0) -> State:
                         raise PdnError(f"duplicate piece on square {sq_num} in FEN")
                     board[sq_num - 1] = piece
             else:
-                sq_num = int(tok)
+                try:
+                    sq_num = int(tok)
+                except ValueError as exc:
+                    raise PdnError(f"invalid square token in FEN: {item!r}") from exc
                 if not 1 <= sq_num <= 32:
                     raise PdnError(f"square out of 1..32 in FEN: {item!r}")
                 if board[sq_num - 1] != EMPTY:
@@ -459,7 +481,10 @@ def parse_pdn_fen(fen: str, *, reversible_plies: int = 0) -> State:
         else:
             raise PdnError(f"unsupported FEN section {sec!r} in {fen!r}")
 
-    return State(tuple(board), turn, reversible_plies=clock)
+    try:
+        return State(tuple(board), turn, reversible_plies=clock)
+    except ValueError as exc:
+        raise PdnError(f"invalid FEN position {fen!r}: {exc}") from exc
 
 
 def _resolve_pdn_move(
@@ -603,15 +628,23 @@ def _tokenize_movetext(
         if _MOVE_NUM_RE.match(raw):
             tokens.append(("number", raw, tok_line))
             continue
-        if _NAG_RE.match(raw):
+        if _NAG_RE.match(raw) or raw in _SYMBOLIC_NAG_SET:
             tokens.append(("nag", raw, tok_line))
             continue
 
         stripped = _MOVE_NUM_PREFIX_RE.sub("", raw)
         glyph_suffix = ""
-        base = stripped.rstrip("!?")
-        if len(base) < len(stripped):
-            glyph_suffix = stripped[len(base) :]
+        base = stripped
+        for sym in _SYMBOLIC_NAGS:
+            if base.endswith(sym) and len(base) > len(sym):
+                glyph_suffix = sym
+                base = base[: -len(sym)]
+                break
+        if not glyph_suffix:
+            trimmed = stripped.rstrip("!?")
+            if len(trimmed) < len(stripped):
+                glyph_suffix = stripped[len(trimmed) :]
+                base = trimmed
         if not base:
             continue
         if base in _RESULT_SET:
@@ -639,10 +672,11 @@ def _split_raw_games(text: str) -> list[tuple[dict[str, str], str, int]]:
     cur_move_lines: list[str] = []
     cur_move_start_line: int | None = None
     in_movetext = False
-    brace_depth = 0
+    saw_blank_after_tags = False
+    in_brace = False
 
     def _flush() -> None:
-        nonlocal cur_tags, cur_move_lines, cur_move_start_line, in_movetext
+        nonlocal cur_tags, cur_move_lines, cur_move_start_line, in_movetext, saw_blank_after_tags
         if cur_tags or any(line.strip() for line in cur_move_lines):
             games.append(
                 (cur_tags, "\n".join(cur_move_lines), cur_move_start_line or 1)
@@ -651,10 +685,11 @@ def _split_raw_games(text: str) -> list[tuple[dict[str, str], str, int]]:
         cur_move_lines = []
         cur_move_start_line = None
         in_movetext = False
+        saw_blank_after_tags = False
 
     for line_idx, line in enumerate(lines, start=1):
         stripped = line.strip()
-        if brace_depth == 0 and stripped.startswith("[") and stripped.endswith("]"):
+        if not in_brace and stripped.startswith("[") and stripped.endswith("]"):
             m = _TAG_LINE_RE.match(line)
             if m is None:
                 raise PdnError(
@@ -662,26 +697,34 @@ def _split_raw_games(text: str) -> list[tuple[dict[str, str], str, int]]:
                     game_index=len(games) + 1,
                     line=line_idx,
                 )
-            if in_movetext:
+            if in_movetext or (saw_blank_after_tags and cur_tags):
                 _flush()
             cur_tags[m.group(1)] = _unescape_tag_value(m.group(2))
+            saw_blank_after_tags = False
             continue
 
         if not stripped:
             if in_movetext:
                 cur_move_lines.append("")
+            elif cur_tags:
+                saw_blank_after_tags = True
             continue
 
         if not in_movetext:
             in_movetext = True
+            saw_blank_after_tags = False
             cur_move_start_line = line_idx
         cur_move_lines.append(line)
 
         for ch in line:
-            if ch == "{":
-                brace_depth += 1
-            elif ch == "}" and brace_depth > 0:
-                brace_depth -= 1
+            if in_brace:
+                if ch == "}":
+                    in_brace = False
+            else:
+                if ch == ";":
+                    break
+                if ch == "{":
+                    in_brace = True
 
     _flush()
     return games

@@ -2,28 +2,32 @@ name: CI
 
 on:
   push:
-    branches: ["main"]
   pull_request:
-    branches: ["main"]
 
 jobs:
   test:
-    name: pytest (${{ matrix.os }})
+    name: test (${{ matrix.os }}, py${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.12", "3.13"]
     env:
       QT_QPA_PLATFORM: offscreen
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python
+      - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
+
+      - name: Set up Node.js (for Web UI JS syntax check)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
 
       - name: Install Linux headless Qt6 libraries
         if: runner.os == 'Linux'
@@ -34,5 +38,41 @@ jobs:
       - name: Install MakhosArena and dev dependencies
         run: python -B -m pip install -e ".[dev]"
 
-      - name: Run pytest suite
+      - name: Verify version parity (pyproject.toml == makhos_arena/__init__.py == build_release.ps1)
+        shell: bash
+        run: |
+          python -B - <<'PY'
+          import ast, pathlib, re, tomllib
+          p = tomllib.loads(pathlib.Path("pyproject.toml").read_text("utf-8"))["project"]["version"]
+          tree = ast.parse(pathlib.Path("makhos_arena/__init__.py").read_text("utf-8"))
+          m = next(
+              n.value.value
+              for n in tree.body
+              if isinstance(n, ast.Assign)
+              and any(isinstance(t, ast.Name) and t.id == "__version__" for t in n.targets)
+          )
+          ps1 = pathlib.Path("tools/build_release.ps1").read_text("utf-8")
+          b = re.search(r'\[string\]\$Version\s*=\s*"([^"]+)"', ps1).group(1)
+          assert p == m == b, f"Version mismatch: pyproject={p!r}, __init__={m!r}, build_release={b!r}"
+          print(f"Version parity OK: {p}")
+          PY
+
+      - name: Bytecode compileall check
+        run: python -B -m compileall -q makhos_arena tests
+
+      - name: Check Web UI JavaScript syntax
+        shell: bash
+        run: |
+          shopt -s nullglob
+          files=(ui/*.js)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No ui/*.js files found" >&2
+            exit 1
+          fi
+          for f in "${files[@]}"; do
+            node --check "$f"
+            echo "JS OK: $f"
+          done
+
+      - name: Run pytest suite (headless Qt)
         run: python -B -m pytest -v

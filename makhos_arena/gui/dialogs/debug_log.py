@@ -24,29 +24,28 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..i18n import get_language, tr
+from ..i18n import bi, tr
 from ..theme import engine_color, get_theme
 
 
-def _bi(en: str, th: str) -> str:
-    return th if get_language() == "th" else en
-
-
-def _slot_to_num(slot_val: Any) -> int:
+def _analysis_slot_num(slot_val: Any) -> int | None:
+    """Return 1..4 strictly for analysis slots ``engine1``..``engine4``; else ``None``."""
     if isinstance(slot_val, int):
-        return max(1, min(8, slot_val))
+        return slot_val if 1 <= slot_val <= 4 else None
     s = str(slot_val or "").strip().lower()
-    if s.startswith("engine") and s[6:].isdigit():
-        return max(1, min(8, int(s[6:])))
-    if s == "play_black":
-        return 1
-    if s == "play_white":
-        return 2
-    if s == "play_hint":
-        return 3
-    if s in ("verify", "speedtest", "annotator"):
-        return 4
-    return 1
+    if s in ("engine1", "engine2", "engine3", "engine4"):
+        return int(s[6:])
+    return None
+
+
+def _slot_badge_color(slot_val: Any) -> str:
+    num = _analysis_slot_num(slot_val)
+    if num is not None:
+        return engine_color(num)
+    s = str(slot_val or "").strip().lower()
+    if s.startswith("play_"):
+        return "#60A5FA"
+    return "#94A3B8"
 
 
 class DebugLogDialog(QDialog):
@@ -55,7 +54,7 @@ class DebugLogDialog(QDialog):
     def __init__(self, controller: Any, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.controller = controller
-        self._filter_slot: int | None = None  # None = All, 1..4 = specific slot
+        self._filter_slot: int | str | None = None  # None = All, 1..4 = engine1..4, "other" = Play/System/Tournament
         self._entries: list[dict[str, Any]] = []
         self._signals_disconnected: bool = False
 
@@ -87,15 +86,15 @@ class DebugLogDialog(QDialog):
 
         self.bottom_tabs = QTabWidget(self)
         self.bottom_tabs.setMaximumHeight(92)
-        self.bottom_tabs.addTab(self._build_commands_tab(), _bi("Commands", "คำสั่ง (Commands)"))
-        self.bottom_tabs.addTab(self._build_options_tab(), _bi("Options", "ตัวเลือก (Options)"))
+        self.bottom_tabs.addTab(self._build_commands_tab(), bi("Commands", "คำสั่ง (Commands)"))
+        self.bottom_tabs.addTab(self._build_options_tab(), bi("Options", "ตัวเลือก (Options)"))
         bottom_row.addWidget(self.bottom_tabs, 1)
 
         right_btns = QVBoxLayout()
         right_btns.setSpacing(4)
-        self.btn_clear = QPushButton(_bi("Clear", "ล้างหน้าจอ"), self)
+        self.btn_clear = QPushButton(bi("Clear", "ล้างหน้าจอ"), self)
         self.btn_clear.clicked.connect(self._on_clear)
-        self.btn_clipboard = QPushButton(_bi("-> Clipboard", "-> คลิปบอร์ด"), self)
+        self.btn_clipboard = QPushButton(bi("-> Clipboard", "-> คลิปบอร์ด"), self)
         self.btn_clipboard.clicked.connect(self._on_copy_all)
         right_btns.addWidget(self.btn_clear)
         right_btns.addWidget(self.btn_clipboard)
@@ -105,8 +104,10 @@ class DebugLogDialog(QDialog):
 
         # Load history & subscribe to live traffic
         self._entries = list(self.controller.get_debug_history(limit=600) or [])
+        self._refresh_slot_combo()
         self._rebuild_view()
         self.controller.engine_debug_line.connect(self._on_debug_line)
+        self.controller.engine_loaded_changed.connect(self._on_slots_changed)
 
     # ------------------------------------------------------------------
     # Bottom Tabs
@@ -117,11 +118,9 @@ class DebugLogDialog(QDialog):
         row.setContentsMargins(6, 6, 6, 6)
         row.setSpacing(6)
 
-        row.addWidget(QLabel(_bi("Engine:", "เอนจิน:"), w))
+        row.addWidget(QLabel(bi("Engine:", "เอนจิน:"), w))
         self.cb_slot = QComboBox(w)
-        for s in range(1, 5):
-            self.cb_slot.addItem(f"Slot {s}", s)
-        self.cb_slot.setFixedWidth(82)
+        self.cb_slot.setMinimumWidth(145)
         row.addWidget(self.cb_slot)
 
         self.cb_cmd = QComboBox(w)
@@ -139,7 +138,7 @@ class DebugLogDialog(QDialog):
         self.cb_cmd.lineEdit().returnPressed.connect(self._send_command)
         row.addWidget(self.cb_cmd, 1)
 
-        self.btn_send = QPushButton(_bi("Send!", "ส่งคำสั่ง!"), w)
+        self.btn_send = QPushButton(bi("Send!", "ส่งคำสั่ง!"), w)
         self.btn_send.setProperty("accent", True)
         self.btn_send.clicked.connect(self._send_command)
         self.btn_go = QPushButton("Go", w)
@@ -158,14 +157,14 @@ class DebugLogDialog(QDialog):
         row.setContentsMargins(6, 6, 6, 6)
         row.setSpacing(14)
 
-        self.chk_autoscroll = QCheckBox(_bi("Auto-scroll", "เลื่อนอัตโนมัติ"), w)
+        self.chk_autoscroll = QCheckBox(bi("Auto-scroll", "เลื่อนอัตโนมัติ"), w)
         self.chk_autoscroll.setChecked(True)
-        self.chk_timestamps = QCheckBox(_bi("Show timestamps", "แสดงเวลา"), w)
+        self.chk_timestamps = QCheckBox(bi("Show timestamps", "แสดงเวลา"), w)
         self.chk_timestamps.setChecked(True)
         self.chk_timestamps.toggled.connect(lambda _: self._rebuild_view())
-        self.chk_pause = QCheckBox(_bi("Pause capture", "พักการบันทึกชั่วคราว"), w)
+        self.chk_pause = QCheckBox(bi("Pause capture", "พักการบันทึกชั่วคราว"), w)
 
-        self.lbl_filter_info = QLabel(_bi("Filter: All", "ตัวกรอง: ทั้งหมด"), w)
+        self.lbl_filter_info = QLabel(bi("Filter: All", "ตัวกรอง: ทั้งหมด"), w)
 
         row.addWidget(self.chk_autoscroll)
         row.addWidget(self.chk_timestamps)
@@ -180,13 +179,17 @@ class DebugLogDialog(QDialog):
     def _matches_filter(self, entry: dict[str, Any]) -> bool:
         if self._filter_slot is None:
             return True
-        return _slot_to_num(entry.get("slot")) == self._filter_slot
+        slot_num = _analysis_slot_num(entry.get("slot"))
+        if self._filter_slot == "other":
+            return slot_num is None
+        return slot_num == self._filter_slot
 
     def _format_entry_html(self, entry: dict[str, Any]) -> str:
-        slot_num = _slot_to_num(entry.get("slot"))
+        raw_slot = entry.get("slot")
+        badge_color = _slot_badge_color(raw_slot)
         direction = str(entry.get("direction") or "in").lower()
         raw_line = str(entry.get("line") or "")
-        slot_tag = str(entry.get("slot") or f"engine{slot_num}")
+        slot_tag = str(raw_slot or "system")
 
         ts_str = ""
         if self.chk_timestamps.isChecked():
@@ -208,9 +211,8 @@ class DebugLogDialog(QDialog):
             line_color = "#94A3B8"
         else:
             arrow = "&lt;&lt;"
-            line_color = engine_color(slot_num)
+            line_color = badge_color
 
-        badge_color = engine_color(slot_num)
         return (
             f"<span style='color:#64748B;'>{html.escape(ts_str)}</span>"
             f"<span style='color:{badge_color};font-weight:bold;'>[{html.escape(slot_tag)}]</span> "
@@ -247,50 +249,89 @@ class DebugLogDialog(QDialog):
         grp = QActionGroup(menu)
         grp.setExclusive(True)
 
-        act_all = QAction(_bi("Filter: All", "กรอง: ทั้งหมด"), menu, checkable=True)
+        act_all = QAction(bi("Filter: All", "กรอง: ทั้งหมด"), menu, checkable=True)
         act_all.setChecked(self._filter_slot is None)
         act_all.triggered.connect(lambda: self._set_filter(None))
         grp.addAction(act_all)
         menu.addAction(act_all)
 
         for s in range(1, 5):
-            act = QAction(_bi(f"Filter: Engine {s}", f"กรอง: เอนจินช่อง {s}"), menu, checkable=True)
+            act = QAction(bi(f"Filter: Engine {s}", f"กรอง: เอนจินช่อง {s}"), menu, checkable=True)
             act.setChecked(self._filter_slot == s)
             act.triggered.connect(lambda _=False, slot=s: self._set_filter(slot))
             grp.addAction(act)
             menu.addAction(act)
 
+        act_other = QAction(
+            bi("Filter: Play / System / Tournament", "กรอง: เล่นจริง / ระบบ / ทัวร์นาเมนต์"),
+            menu,
+            checkable=True,
+        )
+        act_other.setChecked(self._filter_slot == "other")
+        act_other.triggered.connect(lambda: self._set_filter("other"))
+        grp.addAction(act_other)
+        menu.addAction(act_other)
+
         menu.addSeparator()
-        act_copy = QAction(_bi("Copy", "คัดลอก"), menu)
+        act_copy = QAction(bi("Copy", "คัดลอก"), menu)
         act_copy.triggered.connect(self._copy_selection_or_all)
         menu.addAction(act_copy)
 
-        act_clear = QAction(_bi("Clear", "ล้างหน้าจอ"), menu)
+        act_clear = QAction(bi("Clear", "ล้างหน้าจอ"), menu)
         act_clear.triggered.connect(self._on_clear)
         menu.addAction(act_clear)
 
         menu.exec(self.log_view.mapToGlobal(pos))
 
-    def _set_filter(self, slot_num: int | None) -> None:
-        self._filter_slot = slot_num
-        if slot_num is None:
-            self.lbl_filter_info.setText(_bi("Filter: All", "ตัวกรอง: ทั้งหมด"))
+    def _set_filter(self, slot_filter: int | str | None) -> None:
+        self._filter_slot = slot_filter
+        if slot_filter is None:
+            self.lbl_filter_info.setText(bi("Filter: All", "ตัวกรอง: ทั้งหมด"))
+        elif slot_filter == "other":
+            self.lbl_filter_info.setText(
+                bi("Filter: Play / System / Tournament", "ตัวกรอง: เล่นจริง / ระบบ / ทัวร์นาเมนต์")
+            )
         else:
-            self.lbl_filter_info.setText(_bi(f"Filter: Engine {slot_num}", f"ตัวกรอง: เอนจินช่อง {slot_num}"))
+            self.lbl_filter_info.setText(bi(f"Filter: Engine {slot_filter}", f"ตัวกรอง: เอนจินช่อง {slot_filter}"))
         self._rebuild_view()
+
+    def _refresh_slot_combo(self) -> None:
+        prev = self.cb_slot.currentData()
+        self.cb_slot.clear()
+        active = (
+            self.controller.active_slot_keys()
+            if hasattr(self.controller, "active_slot_keys")
+            else []
+        )
+        seen: set[str] = set()
+        for key, label in active:
+            self.cb_slot.addItem(label, key)
+            seen.add(key)
+        for s in range(1, 5):
+            key = f"engine{s}"
+            if key not in seen:
+                self.cb_slot.addItem(f"Slot {s} ({key})", key)
+        if prev is not None:
+            idx = self.cb_slot.findData(prev)
+            if idx >= 0:
+                self.cb_slot.setCurrentIndex(idx)
+
+    @Slot(dict)
+    def _on_slots_changed(self, _slots: dict[str, Any]) -> None:
+        self._refresh_slot_combo()
 
     def _send_command(self) -> None:
         cmd = self.cb_cmd.currentText().strip()
         if not cmd:
             return
-        slot_num = int(self.cb_slot.currentData() or 1)
+        slot_target = self.cb_slot.currentData() or "engine1"
         if self.cb_cmd.findText(cmd) < 0:
             self.cb_cmd.insertItem(0, cmd)
-        self.controller.send_raw_command(slot_num, cmd)
+        self.controller.send_raw_command(slot_target, cmd)
 
     def _quick_cmd(self, cmd: str) -> None:
-        slot_num = int(self.cb_slot.currentData() or 1)
-        self.controller.send_raw_command(slot_num, cmd)
+        slot_target = self.cb_slot.currentData() or "engine1"
+        self.controller.send_raw_command(slot_target, cmd)
 
     def _on_clear(self) -> None:
         self._entries.clear()
@@ -323,7 +364,11 @@ class DebugLogDialog(QDialog):
         self._signals_disconnected = True
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)
-            try:
-                self.controller.engine_debug_line.disconnect(self._on_debug_line)
-            except (RuntimeError, TypeError):
-                pass
+            for sig, fn in (
+                (self.controller.engine_debug_line, self._on_debug_line),
+                (self.controller.engine_loaded_changed, self._on_slots_changed),
+            ):
+                try:
+                    sig.disconnect(fn)
+                except (RuntimeError, TypeError):
+                    pass

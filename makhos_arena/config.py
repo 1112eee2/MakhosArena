@@ -8,12 +8,15 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 import json
+import logging
 import os
 from pathlib import Path
 import sys
 import tempfile
 import threading
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 if getattr(sys, "frozen", False):
     APP_ROOT = Path(sys.executable).resolve().parent
@@ -71,8 +74,8 @@ def atomic_write_text(path: Path, text: str, encoding: str = "utf-8") -> None:
     except BaseException:
         try:
             tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        except OSError as exc:
+            logger.debug("Failed to remove temp file %s: %s", tmp_path, exc)
         raise
 
 
@@ -167,6 +170,7 @@ class GlobalOverrides:
     threads: int | None = 1
     own_book: bool | None = False
     tb_dir: str = ""
+    eval_file: str = ""
     isa_tier: str = ""
     rules_profile: str = ""
 
@@ -186,6 +190,7 @@ class GlobalOverrides:
             threads=None if threads_raw is None else max(1, int(threads_raw)),
             own_book=None if own_book_raw is None else bool(own_book_raw),
             tb_dir=str(data.get("tb_dir", "") or ""),
+            eval_file=str(data.get("eval_file", "") or ""),
             isa_tier=str(data.get("isa_tier", "") or ""),
             rules_profile=str(data.get("rules_profile", "") or ""),
         )
@@ -401,7 +406,8 @@ class ConfigStore:
             for item in items:
                 try:
                     result.append(EngineConfig.from_dict(item))
-                except Exception:
+                except Exception as exc:
+                    logger.warning("Skipping invalid engine entry in %s: %s", self.engines_path, exc)
                     continue
             return result
 

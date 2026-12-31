@@ -656,5 +656,493 @@ class TestBackendHardening(unittest.TestCase):
                 drv.close()
 
 
+class TestPhase2EnginesAndTournamentRegressions(unittest.TestCase):
+    def test_adapter_infinite_self_stop_timeout_and_non_mutating_set_option(self) -> None:
+        import threading
+        from makhos_arena.engines.base import EngineTimeoutError
+
+        with tempfile.TemporaryDirectory(prefix="makhos_adapter_reg_") as td:
+            root = Path(td)
+            ad_script = root / "reg_adapter.py"
+            ad_script.write_text(
+                textwrap.dedent(
+                    f"""
+                    import sys, time
+                    sys.path.insert(0, {str(REPO_ROOT)!r})
+                    from makhos_arena.core import legal_moves
+
+                    class RegAdapter:
+                        def __init__(self, delay_sec=0.0, tag="orig"):
+                            self.delay_sec = float(delay_sec)
+                            self.tag = tag
+                            self.last_stats = {{}}
+
+                        @property
+                        def name(self):
+                            return f"RegAdapter-{{self.tag}}"
+
+                        def metadata(self):
+                            return {{"id": "spoofed-id", "engine_id": "spoofed-eid", "custom": "kept"}}
+
+                        def start_game(self, opening_moves):
+                            pass
+
+                        def choose_move(self, state, movetime_ms, history):
+                            if self.delay_sec > 0:
+                                time.sleep(self.delay_sec)
+                            self.last_stats = {{"sims": 10, "chosen_q": 0.05}}
+                            return legal_moves(state)[0]
+
+                        def close(self):
+                            pass
+
+                    def create_adapter(**kwargs):
+                        return RegAdapter(**kwargs)
+                    """
+                ),
+                encoding="utf-8",
+            )
+
+            # 1. analyze_infinite stop_search called from on_info callback (same thread) must NOT self-join error
+            cfg = EngineConfig(
+                id="reg-adapter-1",
+                name="RegAdapter",
+                protocol="adapter",
+                adapter_path=str(ad_script),
+                adapter_kwargs={"delay_sec": 0.01, "tag": "orig"},
+            )
+            drv = AdapterDriver(cfg)
+            cb_done = threading.Event()
+            cb_err: list[BaseException] = []
+            try:
+                drv.start()
+                meta = drv.metadata()
+                self.assertEqual(meta["id"], "reg-adapter-1")
+                self.assertEqual(meta["engine_id"], "reg-adapter-1")
+                self.assertEqual(meta["custom"], "kept")
+
+                # set_option must NOT mutate shared EngineConfig.adapter_kwargs
+                drv.set_option("tag", "mutated")
+                self.assertEqual(cfg.adapter_kwargs["tag"], "orig")
+
+                def _on_info(_info: EngineInfo) -> None:
+                    try:
+                        drv.stop_search()
+                    except BaseException as exc:
+                        cb_err.append(exc)
+                    finally:
+                        cb_done.set()
+
+                drv.analyze_infinite(initial_state(), [], on_info=_on_info)
+                self.assertTrue(cb_done.wait(timeout=3.0), "Adapter analyze_infinite callback never fired")
+                self.assertEqual(cb_err, [])
+                drv.stop_search()
+            finally:
+                drv.close()
+
+            # 2. Hard timeout raises EngineTimeoutError promptly (hard_timeout_ms floors at 2.0s)
+            slow_cfg = EngineConfig(
+                id="reg-adapter-slow",
+                name="RegAdapterSlow",
+                protocol="adapter",
+                adapter_path=str(ad_script),
+                adapter_kwargs={"delay_sec": 3.5, "tag": "slow"},
+            )
+            slow_drv = AdapterDriver(slow_cfg)
+            try:
+                slow_drv.start()
+                t0 = time.perf_counter()
+                with self.assertRaises(EngineTimeoutError):
+                    slow_drv.go(
+                        initial_state(),
+                        [],
+                        TimeControl(mode="movetime", movetime_ms=50, hard_timeout_ms=2000),
+                    )
+                self.assertLess(time.perf_counter() - t0, 3.0)
+            finally:
+                slow_drv.close()
+
+    def test_uci_multipv_wdl_send_raw_seq_start_state_and_nps_scaling(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="makhos_uci_reg_") as td:
+            root = Path(td)
+            stdin_log = root / "stdin.log"
+            script = root / "reg_uci.py"
+            script.write_text(
+                textwrap.dedent(
+                    f"""
+                    import sys, threading, time
+                    sys.path.insert(0, {str(REPO_ROOT)!r})
+                    from makhos_arena.core import apply_move, initial_state, legal_moves, parse_position
+
+                    LOG = {str(stdin_log)!r}
+                    state = initial_state()
+                    stop_ev = threading.Event()
+                    emit_smp = len(sys.argv) > 1 and sys.argv[1] == "smp"
+
+                    def send(s):
+                        sys.stdout.write(s + "\\n")
+                        sys.stdout.flush()
+
+                    for raw in sys.stdin:
+                        line = raw.strip()
+                        if not line:
+                            continue
+                        with open(LOG, "a", encoding="utf-8") as f:
+                            f.write(line + "\\n")
+                        toks = line.split()
+                        cmd = toks[0]
+                        if cmd == "uci":
+                            send("id name SmpMock" if emit_smp else "id name Freed MockPython")
+                            send("option name Threads type spin default 4 min 1 max 16")
+                            send("option name MultiPV type spin default 2 min 1 max 5")
+                            send("uciok")
+                        elif cmd == "isready":
+                            send("readyok")
+                        elif cmd == "pingraw":
+                            send("pongraw ok")
+                        elif cmd == "position":
+                            if len(toks) >= 2 and toks[1] == "startpos":
+                                state = initial_state()
+                                rest = toks[2:]
+                            elif len(toks) >= 3 and toks[1] == "fen":
+                                state = parse_position(toks[2])
+                                rest = toks[3:]
+                            else:
+                                rest = []
+                            if rest and rest[0] == "moves":
+                                for mtxt in rest[1:]:
+                                    mv = next(m for m in legal_moves(state) if m.notation == mtxt)
+                                    state = apply_move(state, mv, validate=False)
+                        elif cmd == "go":
+                            ms = legal_moves(state)
+                            mv0 = ms[0].notation
+                            mv1 = ms[-1].notation
+                            if "infinite" in toks:
+                                stop_ev.clear()
+                                def _inf():
+                                    send(f"info depth 8 multipv 1 score cp 35 wdl 600 350 50 nodes 10000 nps 100000 time 100 pv {{mv0}}")
+                                    send("info depth 8 multipv 1 wdl 650 300 50")
+                                    if emit_smp:
+                                        send("info string smp_stats agg_nodes 40000 leader_nodes 10000 depth 8 time 100")
+                                    stop_ev.wait(timeout=5.0)
+                                    send(f"bestmove {{mv0}}")
+                                threading.Thread(target=_inf, daemon=True).start()
+                            else:
+                                send(f"info depth 6 multipv 1 score cp 42 nodes 5000 nps 50000 time 100 pv {{mv0}}")
+                                send(f"info depth 6 multipv 2 score cp -99 nodes 5000 nps 50000 time 100 pv {{mv1}}")
+                                send(f"bestmove {{mv0}}")
+                        elif cmd == "stop":
+                            stop_ev.set()
+                        elif cmd == "quit":
+                            stop_ev.set()
+                            break
+                    """
+                ),
+                encoding="utf-8",
+            )
+
+            cfg = EngineConfig(
+                id="freed-py-mock",
+                name="Freed MockPython",
+                protocol="uci",
+                command=[sys.executable, "-B", str(script)],
+                options={"Threads": 4, "MultiPV": 2},
+            )
+            drv = UciDriver(cfg)
+            try:
+                drv.start()
+                # Python wrapper with "Freed" in name must NOT enable 4x leader-only fake inflation
+                self.assertFalse(drv._leader_only_live_info)
+                meta = drv.metadata()
+                self.assertEqual(meta["id"], "freed-py-mock")
+                self.assertEqual(meta["engine_id"], "freed-py-mock")
+
+                # go() resets MultiPV=1, selects multipv==1 info (cp=42, NOT -99), and honors custom start_state
+                custom_start = State(board=initial_state().board, turn=BLACK)
+                # Use a distinct custom start FEN so `position fen ... moves ...` is emitted
+                from makhos_arena.core import parse_position
+                custom_start = parse_position("B:BM25,26:RM6,7")
+                m1 = next(m for m in legal_moves(custom_start) if m.notation == "25-22")
+                st_after = apply_move(custom_start, m1, validate=False)
+                sr = drv.go(
+                    st_after,
+                    [m1],
+                    TimeControl(mode="movetime", movetime_ms=100),
+                    start_state=custom_start,
+                )
+                self.assertEqual(sr.info.multipv, 1)
+                self.assertEqual(sr.info.score_cp, 42)
+                self.assertEqual(sr.info.nps, 50000)  # no 4x fake inflation
+
+                log_text = stdin_log.read_text(encoding="utf-8")
+                self.assertIn("setoption name MultiPV value 1", log_text)
+                self.assertIn("position fen B:BM25,26:RM6,7 moves 25-22", log_text)
+
+                # send_raw drains immediate response and debug entries have strictly monotonic seq
+                drv.send_raw("pingraw")
+                entries = drv.debug_log(limit=500)
+                seqs = [e["seq"] for e in entries]
+                self.assertEqual(seqs, sorted(seqs))
+                self.assertEqual(len(seqs), len(set(seqs)))
+                self.assertTrue(any("pongraw ok" in e["line"] for e in entries))
+            finally:
+                drv.close()
+
+            # WDL-only update preservation + smp_stats auto-detect enabling leader scaling
+            cfg_smp = EngineConfig(
+                id="smp-mock",
+                name="SmpMock",
+                protocol="uci",
+                command=[sys.executable, "-B", str(script), "smp"],
+                options={"Threads": 4},
+            )
+            drv2 = UciDriver(cfg_smp)
+            infos: list[EngineInfo] = []
+            try:
+                drv2.start()
+                self.assertFalse(drv2._leader_only_live_info)
+                drv2.analyze_infinite(initial_state(), [], on_info=infos.append)
+                deadline = time.perf_counter() + 3.0
+                while len(infos) < 2 and time.perf_counter() < deadline:
+                    time.sleep(0.02)
+                drv2.stop_search()
+                self.assertTrue(any(i.wdl == "650 300 50" for i in infos), f"WDL update lost: {infos}")
+                self.assertTrue(drv2._leader_only_live_info, "smp_stats should auto-enable leader scaling")
+            finally:
+                drv2.close()
+
+    def test_engine_manager_replace_options_auto_slug_and_failed_load_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="makhos_mgr_reg_") as td:
+            mgr = EngineManager(ConfigStore(td))
+            try:
+                e1 = mgr.register_engine(
+                    {"name": "Same Name", "protocol": "uci", "command": [sys.executable, "-V"], "options": {"Hash": 64, "Threads": 2}}
+                )
+                e2 = mgr.register_engine(
+                    {"name": "Same Name", "protocol": "uci", "command": [sys.executable, "-V"]}
+                )
+                self.assertNotEqual(e1.id, e2.id)
+                self.assertTrue(e2.id.endswith("-2"))
+
+                # Default update merges options; replace_options=True replaces them
+                merged = mgr.update_engine(e1.id, {"options": {"Hash": 128}})
+                self.assertEqual(merged.options, {"Hash": 128, "Threads": 2})
+
+                replaced = mgr.update_engine(e1.id, {"options": {"Hash": 256}}, replace_options=True)
+                self.assertEqual(replaced.options, {"Hash": 256})
+
+                # Failed load_slot must not leak slot or _loading_slots entry
+                bad = mgr.register_engine(
+                    {"id": "broken-eng", "name": "Broken", "protocol": "uci", "command": ["nonexistent_binary_xyz_999"]}
+                )
+                with self.assertRaises(Exception):
+                    mgr.load_slot("engine1", bad.id)
+                self.assertIsNone(mgr.get_slot("engine1"))
+                self.assertNotIn("engine1", mgr._loading_slots)
+            finally:
+                mgr.close()
+
+    def test_tournament_stop_tid_fischer_flag_black_adjudication_and_sprt_validation(self) -> None:
+        # SprtConfig validation
+        for bad in (
+            {"alpha": 0.0},
+            {"beta": 1.0},
+            {"elo0": 10.0, "elo1": 5.0},
+        ):
+            with self.assertRaises(ValueError):
+                SprtConfig(**bad)
+
+        with tempfile.TemporaryDirectory(prefix="makhos_tourn_reg_") as td:
+            root = Path(td)
+            # Slow mock for stop(tid) + Fischer flag-before-increment test
+            slow_uci = root / "tourn_uci.py"
+            slow_uci.write_text(
+                textwrap.dedent(
+                    f"""
+                    import sys, threading, time
+                    sys.path.insert(0, {str(REPO_ROOT)!r})
+                    from makhos_arena.core import apply_move, initial_state, legal_moves, parse_position
+
+                    mode = sys.argv[1] if len(sys.argv) > 1 else "slow"
+                    state = initial_state()
+                    stop_ev = threading.Event()
+                    ply_seen = 0
+
+                    def send(s):
+                        sys.stdout.write(s + "\\n")
+                        sys.stdout.flush()
+
+                    for raw in sys.stdin:
+                        line = raw.strip()
+                        if not line:
+                            continue
+                        toks = line.split()
+                        cmd = toks[0]
+                        if cmd == "uci":
+                            send("id name TournMock-" + mode)
+                            send("uciok")
+                        elif cmd == "isready":
+                            send("readyok")
+                        elif cmd == "ucinewgame":
+                            state = initial_state()
+                            ply_seen = 0
+                        elif cmd == "position":
+                            if len(toks) >= 2 and toks[1] == "startpos":
+                                state = initial_state()
+                                rest = toks[2:]
+                            elif len(toks) >= 3 and toks[1] == "fen":
+                                state = parse_position(toks[2])
+                                rest = toks[3:]
+                            else:
+                                rest = []
+                            if rest and rest[0] == "moves":
+                                for mtxt in rest[1:]:
+                                    mv = next(m for m in legal_moves(state) if m.notation == mtxt)
+                                    state = apply_move(state, mv, validate=False)
+                        elif cmd == "go":
+                            ms = legal_moves(state)
+                            if not ms:
+                                send("bestmove (none)")
+                                continue
+                            mv = ms[0]
+                            ply_seen += 1
+                            if mode == "slow":
+                                stop_ev.clear()
+                                def _w(m=mv):
+                                    stop_ev.wait(timeout=10.0)
+                                    send(f"info depth 2 score cp 0 nodes 10 nps 100 time 10 pv {{m.notation}}")
+                                    send(f"bestmove {{m.notation}}")
+                                threading.Thread(target=_w, daemon=True).start()
+                            elif mode == "flag":
+                                time.sleep(0.18)
+                                send(f"info depth 2 score cp 0 nodes 10 nps 100 time 180 pv {{mv.notation}}")
+                                send(f"bestmove {{mv.notation}}")
+                            elif mode == "resign_black_loses":
+                                # Emit score from side-to-move perspective: BLACK(2) sees -900, RED(1) sees +900 -> always Black=-900
+                                cp = -900 if state.turn == 2 else 900
+                                send(f"info depth 6 score cp {{cp}} nodes 100 nps 1000 time 5 pv {{mv.notation}}")
+                                send(f"bestmove {{mv.notation}}")
+                            elif mode == "draw_none_reset":
+                                # Alternate None score (no score token) every 2nd ply so draw_streak=3 never triggers!
+                                if ply_seen % 2 == 0:
+                                    send(f"info depth 6 nodes 100 nps 1000 time 5 pv {{mv.notation}}")
+                                else:
+                                    send(f"info depth 6 score cp 0 nodes 100 nps 1000 time 5 pv {{mv.notation}}")
+                                send(f"bestmove {{mv.notation}}")
+                        elif cmd == "stop":
+                            stop_ev.set()
+                        elif cmd == "quit":
+                            stop_ev.set()
+                            break
+                    """
+                ),
+                encoding="utf-8",
+            )
+
+            mgr = EngineManager(ConfigStore(root / "data"))
+            for mode in ("slow", "flag", "resign_black_loses", "draw_none_reset"):
+                for side_suffix in ("a", "b"):
+                    mgr.register_engine(
+                        EngineConfig(
+                            id=f"tm-{mode}-{side_suffix}",
+                            name=f"TM-{mode}-{side_suffix}",
+                            protocol="uci",
+                            command=[sys.executable, "-B", str(slow_uci), mode],
+                        )
+                    )
+            tstore = TournamentStore(root / "tournaments")
+            events: list[dict] = []
+            runner = TournamentRunner(mgr, tstore, on_event=events.append)
+            try:
+                # 1. stop(tid=wrong) is a no-op; stop(tid=real) interrupts active slow search promptly
+                created = runner.create_tournament(
+                    TournamentSpec(
+                        title="Stop Test",
+                        format="match",
+                        engine_ids=["tm-slow-a", "tm-slow-b"],
+                        pairs_per_matchup=1,
+                        workers=1,
+                        time_control=TimeControl(mode="movetime", movetime_ms=10000),
+                    )
+                )
+                tid_slow = created["meta"]["id"]
+                runner.start(tid_slow)
+                time.sleep(0.35)
+                runner.stop(tid="wrong-tid-xyz", wait_sec=1.0)
+                self.assertTrue(runner.is_running())
+                t0 = time.perf_counter()
+                runner.stop(tid=tid_slow, wait_sec=5.0)
+                self.assertLess(time.perf_counter() - t0, 4.0)
+                self.assertFalse(runner.is_running())
+
+                # 2. Fischer flag-before-increment: btime=100ms, binc=5000ms, move takes 180ms -> MUST forfeit (0-1)
+                c_flag = runner.create_tournament(
+                    TournamentSpec(
+                        title="Fischer Flag",
+                        format="match",
+                        engine_ids=["tm-flag-a", "tm-flag-b"],
+                        pairs_per_matchup=1,
+                        workers=1,
+                        opening_plies=2,
+                        time_control=TimeControl(
+                            mode="fischer", btime_ms=100, wtime_ms=5000, binc_ms=5000, winc_ms=5000, movestogo=2, move_overhead_ms=0
+                        ),
+                        adjudication=AdjudicationConfig(max_plies=10),
+                    )
+                )
+                tid_flag = c_flag["meta"]["id"]
+                runner.start(tid_flag)
+                done_flag = runner.wait_until_done(timeout=15.0)
+                assert done_flag is not None
+                g_flag = tstore.load_games(tid_flag)
+                self.assertEqual(g_flag[0]["termination"], "black_time_forfeit")
+                self.assertEqual(g_flag[0]["result"], "0-1")
+
+                # 3. Black-perspective resign adjudication + tournament_live_move `live_game` + recent_games `index`/`round`
+                events.clear()
+                c_res = runner.create_tournament(
+                    TournamentSpec(
+                        title="Resign Sym",
+                        format="match",
+                        engine_ids=["tm-resign_black_loses-a", "tm-resign_black_loses-b"],
+                        pairs_per_matchup=1,
+                        workers=1,
+                        time_control=TimeControl(mode="movetime", movetime_ms=20),
+                        adjudication=AdjudicationConfig(resign_enabled=True, resign_cp=500, resign_plies=3, max_plies=30),
+                    )
+                )
+                tid_res = c_res["meta"]["id"]
+                runner.start(tid_res)
+                done_res = runner.wait_until_done(timeout=15.0)
+                assert done_res is not None
+                g_res = tstore.load_games(tid_res)
+                self.assertTrue(all(g["termination"] == "adjudication_resign" and g["result"] == "0-1" for g in g_res))
+                self.assertTrue(all("index" in g and "round" in g for g in done_res["recent_games"]))
+                live_evs = [e for e in events if e.get("type") == "tournament_live_move"]
+                self.assertTrue(live_evs and all("live_game" in e for e in live_evs))
+
+                # 4. draw_streak resets when score is None -> hits max_plies instead of adjudication_draw
+                c_draw = runner.create_tournament(
+                    TournamentSpec(
+                        title="Draw None Reset",
+                        format="match",
+                        engine_ids=["tm-draw_none_reset-a", "tm-draw_none_reset-b"],
+                        pairs_per_matchup=1,
+                        workers=1,
+                        time_control=TimeControl(mode="movetime", movetime_ms=20),
+                        adjudication=AdjudicationConfig(draw_enabled=True, draw_min_ply=0, draw_cp=20, draw_plies=3, max_plies=10),
+                    )
+                )
+                tid_draw = c_draw["meta"]["id"]
+                runner.start(tid_draw)
+                done_draw = runner.wait_until_done(timeout=15.0)
+                assert done_draw is not None
+                g_draw = tstore.load_games(tid_draw)
+                self.assertTrue(all(g["termination"] == "max_plies" for g in g_draw))
+            finally:
+                runner.close()
+                mgr.close()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,6 @@
 """Authoritative, zero-dependency Thai Makhos rules & referee engine.
 
-Bit-exact parity with Freed (D:\\sw\\b9_wave2\\makhos\\core.py):
+Bit-exact parity with Freed's Thai Makhos core rules:
 - 32 playable dark squares indexed 0..31 (printed 1..32 in notation):
     row 0 (top, RED home):    sq 0..3   at cols (1, 3, 5, 7) -> 1..4
     row 7 (bottom, BLACK):    sq 28..31 at cols (0, 2, 4, 6) -> 29..32

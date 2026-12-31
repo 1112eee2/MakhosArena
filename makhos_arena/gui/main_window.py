@@ -1,4 +1,3 @@
-# D:\MakhosArena\makhos_arena\gui\main_window.py
 """Authentic Arena 3.5.1 Native Qt6 Main Window (`ArenaMainWindow`) & App Entrypoint.
 
 Replicates Arena 3.5.1's `TForm1` desktop workstation architecture:
@@ -13,6 +12,7 @@ Replicates Arena 3.5.1's `TForm1` desktop workstation architecture:
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 import platform
@@ -21,7 +21,7 @@ import sys
 import threading
 from typing import Any
 
-from PySide6.QtCore import QByteArray, QLocale, QPoint, QPointF, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QByteArray, QLocale, QPoint, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -38,7 +38,6 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
-    QFrame,
     QInputDialog,
     QLabel,
     QMainWindow,
@@ -48,8 +47,6 @@ from PySide6.QtWidgets import (
     QSplitter,
     QStatusBar,
     QToolBar,
-    QVBoxLayout,
-    QWidget,
 )
 
 from ..config import APP_ROOT, BUNDLE_ROOT
@@ -58,20 +55,22 @@ from ..core import (
     BLACK_KING,
     BLACK_MAN,
     EMPTY,
-    RED,
     RED_KING,
     RED_MAN,
     coord_to_index,
     index_to_coord,
 )
 from ..openings import generate_openings
+from ..pdn import index_pdn_games
 from .board_widget import BoardContainerWidget
 from .bridge import ArenaController
 from .clocks_widget import ClocksBannerWidget
 from .engine_dock import EngineAnalysisDockWidget
-from .i18n import LANG_EN, LANG_TH, set_language, tr
+from .i18n import LANG_EN, LANG_TH, bi, set_language, tr
 from .movelist_widget import RightWorkspaceWidget
 from .theme import ThemeTokens, build_stylesheet, get_theme, resolve_theme_name
+
+logger = logging.getLogger(__name__)
 
 
 # ------------------------------------------------------------------
@@ -206,11 +205,14 @@ class ArenaMainWindow(QMainWindow):
         self.controller = controller if controller is not None else ArenaController(data_dir=data_dir)
         self._theme: ThemeTokens = get_theme(self.controller.settings.theme)
         self._current_pdn_path: Path | None = None
+        self._current_pdn_is_multi: bool = False
+        self._last_viewed_fen: str = ""
         self._epd_positions: list[str] = []
         self._epd_index: int = -1
         self._board_maximized: bool = False
         self._pre_max_visibility: dict[str, bool] = {}
         self._modeless_dialogs: list[Any] = []
+        self._debug_log_dialog: Any = None
         self._last_ply_count: int = 0
         self._is_headless = os.environ.get("QT_QPA_PLATFORM", "").lower() in ("offscreen", "minimal")
 
@@ -283,7 +285,7 @@ class ArenaMainWindow(QMainWindow):
                 if latest_id:
                     self.right_workspace.update_tournament(self.controller.get_tournament(latest_id))
         except Exception:
-            pass
+            logger.debug("Failed to preload latest tournament on startup", exc_info=True)
 
     # ------------------------------------------------------------------
     # Signal Wiring
@@ -292,10 +294,13 @@ class ArenaMainWindow(QMainWindow):
         c = self.controller
         c.game_changed.connect(self._on_game_changed)
         c.clock_tick.connect(self._on_clock_tick)
+        c.engine_list_changed.connect(lambda _lst: self._rebuild_menubar())
         c.engine_loaded_changed.connect(self._on_loaded_slots_changed)
         c.engine_info_received.connect(self._on_engine_info)
         c.engine_bestmove.connect(self._on_engine_bestmove)
         c.engine_status_changed.connect(self._on_engine_status)
+        c.play_mode_changed.connect(self._on_play_mode_changed)
+        c.pdn_source_changed.connect(self._on_pdn_source_changed)
         c.tournament_event.connect(self._on_tournament_event)
         c.settings_changed.connect(self._on_settings_changed)
         c.status_message.connect(self._set_status_msg)
@@ -373,7 +378,7 @@ class ArenaMainWindow(QMainWindow):
             ("tca2025", "TCA 2025 King-32 Draw (tca2025)"),
             ("invincible2", "Clockless / Invincible2 (invincible2)"),
         ):
-            m_var.addAction(label, lambda _=False, p=prof: self.controller.new_game(rules_profile=p))
+            m_var.addAction(label, lambda _=False, p=prof: self._action_new_game(rules_profile=p))
         m_file.addSeparator()
         m_file.addAction(tr("act_open_file"), QKeySequence("F3"), self._action_open_pdn_file)
         self._menu_recent = m_file.addMenu(tr("act_open_recent"))
@@ -429,10 +434,33 @@ class ArenaMainWindow(QMainWindow):
         self._act_play_hvh.setCheckable(True)
         self._act_play_hvh.setChecked(pm["mode"] == "hvh")
         pm_grp.addAction(self._act_play_hvh)
+
+        # Opponent Engine selector submenu
+        m_opp = m_game.addMenu(tr("act_play_mode") + " — " + tr("menu_engines").replace("&", ""))
+        opp_grp = QActionGroup(m_opp)
+        opp_grp.setExclusive(True)
+        active_bot_id = pm.get("engine_id") or ""
+        engines_list = self.controller.list_engines()
+        if not engines_list:
+            no_eng = m_opp.addAction("(No engines)")
+            no_eng.setEnabled(False)
+        else:
+            for eng in engines_list:
+                eid = str(eng.get("id") or "")
+                ename = str(eng.get("name") or eid)
+                act = m_opp.addAction(
+                    ename,
+                    lambda _=False, target_id=eid: self._action_select_bot_engine(target_id),
+                )
+                act.setCheckable(True)
+                act.setChecked(eid == active_bot_id)
+                opp_grp.addAction(act)
         m_game.addSeparator()
 
         m_game.addAction(tr("act_game_data"), QKeySequence("F8"), self._open_game_data_dialog)
-        m_game.addAction(tr("act_demo"), QKeySequence("Ctrl+D"), self._toggle_demo)
+        self._act_demo = m_game.addAction(tr("act_demo"), QKeySequence("Ctrl+D"), self._toggle_demo)
+        self._act_demo.setCheckable(True)
+        self._act_demo.setChecked(bool(self.controller.demo_running))
         m_game.addAction(tr("act_move_now"), QKeySequence("Ctrl+Z"), self.controller.move_now)
         m_game.addAction(tr("act_cancel_calc"), self.controller.cancel_calculating)
         m_game.addSeparator()
@@ -518,9 +546,10 @@ class ArenaMainWindow(QMainWindow):
         m_eng.addAction(tr("act_eng_discover"), self.controller.auto_discover_engines)
         a_ponder = m_eng.addAction(tr("act_eng_ponder"), QKeySequence("Ctrl+Shift+P"))
         a_ponder.setCheckable(True)
-        a_ponder.setChecked(bool(s.ponder_enabled))
-        a_ponder.triggered.connect(
-            lambda checked: self.controller.update_settings({"ponder_enabled": checked})
+        a_ponder.setChecked(False)
+        a_ponder.setEnabled(False)
+        a_ponder.setToolTip(
+            bi("Not yet supported by current engines", "เอนจินปัจจุบันยังไม่รองรับการคิดล่วงหน้า (Ponder)")
         )
         m_eng.addSeparator()
         m_eng.addAction(tr("act_eng_auto_analyze"), QKeySequence("Ctrl+Shift+A"), self._open_auto_analysis)
@@ -643,6 +672,18 @@ class ArenaMainWindow(QMainWindow):
         m_help.addSeparator()
         m_help.addAction(tr("act_about"), QKeySequence("Shift+F1"), self._open_about_dialog)
 
+        # Preserve loaded Engine 1..4 submenu titles whenever menubar rebuilds
+        self._refresh_engine_menu_titles()
+
+    def _refresh_engine_menu_titles(self, loaded: dict[str, dict[str, Any]] | None = None) -> None:
+        data = loaded if loaded is not None else self.controller.get_loaded_slots()
+        for idx, sm in enumerate(getattr(self, "_engine_slot_menus", []), start=1):
+            meta = data.get(f"engine{idx}")
+            if meta and meta.get("name"):
+                sm.setTitle(f"Engine {idx}: {meta['name']}")
+            else:
+                sm.setTitle(f"Engine {idx}")
+
     def _rebuild_recent_menu(self) -> None:
         if not hasattr(self, "_menu_recent"):
             return
@@ -675,7 +716,7 @@ class ArenaMainWindow(QMainWindow):
         _add("new", tr("act_new_game") + " (Ctrl+N)", self._action_new_game)
         _add("open", tr("act_open_file") + " (F3)", self._action_open_pdn_file)
         _add("save", tr("act_save") + " (F2)", self._action_save_pdn)
-        _add("bot", tr("act_play_mode"), self._show_play_mode_popup)
+        self._tb_bot = _add("bot", tr("act_play_mode"), self._show_play_mode_popup)
         tb.addSeparator()
 
         self._tb_infinite = _add(
@@ -757,10 +798,19 @@ class ArenaMainWindow(QMainWindow):
         if self.toolBarArea(self.toolbar) != tb_area:
             self.addToolBar(tb_area, self.toolbar)
 
-        # Panel visibility
-        self.clocks_widget.setVisible(bool(settings.get("show_clocks", True)))
-        self.right_v_splitter.setVisible(bool(settings.get("show_movelist", True)))
-        self.engine_dock.setVisible(bool(settings.get("show_analysis", True)))
+        # Panel visibility (respect Maximize Board state)
+        if self._board_maximized:
+            self._pre_max_visibility = {
+                "clocks": bool(settings.get("show_clocks", True)),
+                "right": bool(settings.get("show_movelist", True)),
+                "analysis": bool(settings.get("show_analysis", True)),
+            }
+            self.right_v_splitter.setVisible(False)
+            self.engine_dock.setVisible(False)
+        else:
+            self.clocks_widget.setVisible(bool(settings.get("show_clocks", True)))
+            self.right_v_splitter.setVisible(bool(settings.get("show_movelist", True)))
+            self.engine_dock.setVisible(bool(settings.get("show_analysis", True)))
 
         # Dynamic splitter reordering: Board Left/Right, Clocks Top/Bottom, Analysis Top/Bottom
         board_side = str(settings.get("board_side", "left")).lower()
@@ -817,9 +867,9 @@ class ArenaMainWindow(QMainWindow):
             try:
                 self.restoreGeometry(QByteArray.fromBase64(b64.encode("ascii")))
             except Exception:
-                pass
+                logger.debug("Failed to restore window geometry", exc_info=True)
         sp_map = settings.get("splitter_states") or {}
-        if isinstance(sp_map, dict):
+        if isinstance(sp_map, dict) and any(sp_map.values()):
             for key, widget in (
                 ("main_v", self.main_v_splitter),
                 ("top_h", self.top_h_splitter),
@@ -831,7 +881,7 @@ class ArenaMainWindow(QMainWindow):
                     try:
                         widget.restoreState(QByteArray.fromBase64(str(raw).encode("ascii")))
                     except Exception:
-                        pass
+                        logger.debug("Failed to restore splitter state %s", key, exc_info=True)
         else:
             self.main_v_splitter.setSizes([660, 175])
             self.top_h_splitter.setSizes([760, 620])
@@ -849,7 +899,7 @@ class ArenaMainWindow(QMainWindow):
                 {"window_geometry_b64": geom_b64, "splitter_states": splitters}
             )
         except Exception:
-            pass
+            logger.debug("Failed to save window/splitter layout geometry", exc_info=True)
 
     # ------------------------------------------------------------------
     # Controller Signal Handlers
@@ -865,7 +915,20 @@ class ArenaMainWindow(QMainWindow):
             self._play_sound("capture" if was_capture else "move")
         self._last_ply_count = ply_count
 
-        self.board_container.clear_all_arrows()
+        states = payload.get("states") or []
+        vp = int(payload.get("view_ply", payload.get("ply", 0)))
+        cur_fen = str(states[vp]["fen"] if 0 <= vp < len(states) else payload.get("fen") or "")
+        pos_changed = cur_fen != self._last_viewed_fen
+        self._last_viewed_fen = cur_fen
+        self.engine_dock.set_current_fen(cur_fen)
+        if pos_changed:
+            self.board_container.set_hint_arrow(None)
+            loaded = self.controller.get_loaded_slots()
+            for s_num in range(1, 5):
+                meta = loaded.get(f"engine{s_num}") or {}
+                if not meta.get("locked"):
+                    self.board_container.set_pv_arrow(s_num, None)
+
         self.board_container.update_from_game(payload)
         self.clocks_widget.update_players(
             str(payload.get("black_name") or tr("human")),
@@ -897,28 +960,34 @@ class ArenaMainWindow(QMainWindow):
     def _refresh_play_mode_indicators(self) -> None:
         pm = self.controller.play_mode_info()
         mode = pm["mode"]
+        demo_active = bool(self.controller.demo_running)
         if hasattr(self, "_act_play_vs_bot_first"):
             self._act_play_vs_bot_first.setChecked(mode == "vs_bot_black")
             self._act_play_vs_bot_second.setChecked(mode == "vs_bot_red")
             self._act_play_hvh.setChecked(mode == "hvh")
+        if hasattr(self, "_act_demo"):
+            self._act_demo.setChecked(demo_active)
+        self.board_container.set_demo_running(demo_active)
+        self.right_workspace.set_demo_running(demo_active)
 
         state_parts: list[str] = []
+        if demo_active:
+            state_parts.append("Demo")
         if self.controller._engine_thinking:
             state_parts.append("Thinking...")
-        elif mode in ("vs_bot_black", "vs_bot_red"):
-            state_parts.append(f"vs {pm['engine_name']}")
-        elif mode == "demo":
-            state_parts.append("Demo")
-        else:
-            state_parts.append("2 Players")
+        elif not demo_active:
+            if mode in ("vs_bot_black", "vs_bot_red"):
+                state_parts.append(f"vs {pm['engine_name']}")
+            elif mode == "demo":
+                state_parts.append("Demo")
+            else:
+                state_parts.append("2 Players")
 
         loaded = self.controller.get_loaded_slots()
         if any(bool(v.get("analyzing")) for v in loaded.values()):
             state_parts.append("Analyzing")
         if any(bool(v.get("locked")) for v in loaded.values()):
             state_parts.append("Locked")
-        if self.controller.settings.ponder_enabled:
-            state_parts.append("Ponder")
         self.st_state.setText(" | ".join(state_parts))
 
     def _on_clock_tick(self, state: dict[str, Any]) -> None:
@@ -926,22 +995,23 @@ class ArenaMainWindow(QMainWindow):
         self.board_container.update_clocks(state)
         if state.get("level_summary"):
             self.st_level.setText(str(state["level_summary"]))
+        is_inf = str(state.get("mode") or self.controller.time_control.mode).lower() == "infinite"
+        if hasattr(self, "_act_infinite"):
+            self._act_infinite.blockSignals(True)
+            self._act_infinite.setChecked(is_inf)
+            self._act_infinite.blockSignals(False)
+        if hasattr(self, "_tb_infinite"):
+            self._tb_infinite.blockSignals(True)
+            self._tb_infinite.setChecked(is_inf)
+            self._tb_infinite.blockSignals(False)
 
     def _on_loaded_slots_changed(self, loaded: dict[str, dict[str, Any]]) -> None:
         self.engine_dock.update_loaded_slots(loaded)
         any_analyzing = any(bool(v.get("analyzing")) for v in loaded.values())
-        any_locked = any(bool(v.get("locked")) for v in loaded.values())
         self.board_container.set_analyzing(any_analyzing)
         self.right_workspace.set_analyzing(any_analyzing)
         self._refresh_play_mode_indicators()
-
-        # Update dynamic Engines -> Engine 1..4 submenu titles
-        for idx, sm in enumerate(getattr(self, "_engine_slot_menus", []), start=1):
-            meta = loaded.get(f"engine{idx}")
-            if meta and meta.get("name"):
-                sm.setTitle(f"Engine {idx}: {meta['name']}")
-            else:
-                sm.setTitle(f"Engine {idx}")
+        self._refresh_engine_menu_titles(loaded)
 
     def _on_engine_info(self, info: dict[str, Any]) -> None:
         self.engine_dock.on_engine_info(info)
@@ -954,7 +1024,7 @@ class ArenaMainWindow(QMainWindow):
             if slot_num == 1 and info.get("eval_first_mover_cp") is not None:
                 self.board_container.set_eval(
                     int(info["eval_first_mover_cp"]),
-                    str(info.get("score_text") or ""),
+                    str(info.get("score_text_first_mover") or info.get("score_text") or ""),
                 )
 
     def _on_engine_bestmove(self, res: dict[str, Any]) -> None:
@@ -965,19 +1035,67 @@ class ArenaMainWindow(QMainWindow):
 
     def _on_engine_status(self, status: dict[str, Any]) -> None:
         state = str(status.get("state") or "")
-        if state in ("thinking", "idle", "error"):
+        if state == "analysis_starting":
+            slot_num = int(status.get("slot_num") or 0)
+            if 1 <= slot_num <= 4:
+                self.engine_dock.slot_boxes[slot_num].clear_window()
+                self.board_container.set_pv_arrow(slot_num, None)
+            return
+        if state == "thinking":
+            slot_num = int(status.get("slot_num") or 0)
+            if 1 <= slot_num <= 4:
+                self.engine_dock.prepare_play_slot(
+                    slot_num, str(status.get("engine_name") or "")
+                )
+                self.board_container.set_pv_arrow(slot_num, None)
+            self._refresh_play_mode_indicators()
+            return
+        if state in ("idle", "error", "demo_started", "demo_stopped"):
             self._refresh_play_mode_indicators()
             return
         if state == "speedtest_done":
+            if status.get("source") == "dialog":
+                return
             res = status.get("result") or {}
             lines = [
-                f"Engine: {res.get('engine_name', status.get('engine_id', ''))}",
-                f"Nodes:  {res.get('nodes', 0):,}",
-                f"NPS:    {res.get('nps', 0):,}",
-                f"Depth:  {res.get('depth', 0)}",
-                f"Time:   {res.get('elapsed_ms', 0):.1f} ms",
+                f"Core Perft(5): {res.get('core_perft_nodes', 0):,} nodes in {res.get('core_perft_ms', 0):.1f} ms "
+                f"({'OK' if res.get('core_perft_exact') else 'MISMATCH'})",
             ]
-            QMessageBox.information(self, tr("dlg_speedtest"), "\n".join(lines))
+            eng = res.get("engine")
+            if isinstance(eng, dict):
+                lines.extend(
+                    [
+                        "",
+                        f"Engine:  {eng.get('name', status.get('engine_id', ''))}",
+                        f"Threads: {eng.get('threads', 1)}",
+                        f"Depth:   {eng.get('depth', 0)}",
+                        f"Nodes:   {eng.get('nodes', 0):,}",
+                        f"NPS:     {eng.get('nps', 0):,} ({eng.get('nps', 0) / 1000.0:,.1f} kN/s)",
+                        f"Time:    {eng.get('elapsed_ms', 0):.1f} ms",
+                        f"Best:    {eng.get('best_move', '-')}",
+                    ]
+                )
+            else:
+                lines.append("\n(No runnable engine found for engine benchmark)")
+            if not self._is_headless:
+                QMessageBox.information(self, tr("dlg_speedtest"), "\n".join(lines))
+
+    def _on_play_mode_changed(self, info: dict[str, Any]) -> None:
+        if info.get("reset_game"):
+            self._current_pdn_path = None
+            self._current_pdn_is_multi = False
+        mode = str(info.get("mode") or "")
+        if mode == "vs_bot_red":
+            self.board_container.set_flipped(True)
+        elif mode == "vs_bot_black":
+            self.board_container.set_flipped(False)
+        self.engine_dock.clear_transient_play_slots()
+        self._rebuild_menubar()
+        self._refresh_play_mode_indicators()
+
+    def _on_pdn_source_changed(self, path: Any, is_multi: bool) -> None:
+        self._current_pdn_path = Path(path) if path is not None else None
+        self._current_pdn_is_multi = bool(is_multi) if path is not None else False
 
     def _on_tournament_event(self, ev: dict[str, Any]) -> None:
         t = ev.get("tournament")
@@ -1037,7 +1155,7 @@ class ArenaMainWindow(QMainWindow):
             if c._engine_thinking:
                 c.move_now()
             else:
-                c.request_engine_move(apply_move_flag=True)
+                c.request_engine_move(apply_move_flag=True, auto_continue=False)
         elif action == "cancel_calculating":
             c.cancel_calculating()
         elif action == "toggle_demo":
@@ -1050,7 +1168,7 @@ class ArenaMainWindow(QMainWindow):
             if payload:
                 c.start_analysis(1)
             else:
-                c.stop_analysis(1)
+                c.stop_analysis(None)
         elif action == "set_clock_paused":
             c.set_clock_paused(bool(payload))
         elif action == "adjust_clocks":
@@ -1113,8 +1231,12 @@ class ArenaMainWindow(QMainWindow):
         elif action == "slot_restart":
             c.restart_engine_slot(int(payload))
         elif action == "open_variation_board":
-            pv_notations, eng_name = payload
-            self._open_variation_board(pv_notations, eng_name)
+            if isinstance(payload, (tuple, list)) and len(payload) >= 3:
+                pv_notations, eng_name, slot_num = payload[0], payload[1], int(payload[2])
+            else:
+                pv_notations, eng_name = payload
+                slot_num = None
+            self._open_variation_board(pv_notations, eng_name, slot_num=slot_num)
         elif action == "make_analyzed_move":
             if payload:
                 self._on_kbd_notation_move(str(payload))
@@ -1134,14 +1256,21 @@ class ArenaMainWindow(QMainWindow):
         except Exception as exc:
             self._on_error("Invalid Move Notation", str(exc))
 
-    def _action_new_game(self) -> None:
+    def _action_new_game(self, rules_profile: str | None = None) -> None:
         self._current_pdn_path = None
-        self.controller.new_game()
+        self._current_pdn_is_multi = False
+        self.controller.new_game(rules_profile=rules_profile)
 
-    def _action_play_vs_bot(self, human_side: str = "black") -> None:
+    def _action_play_vs_bot(self, human_side: str = "black", engine_id: str | None = None) -> None:
         self._current_pdn_path = None
+        self._current_pdn_is_multi = False
         self.board_container.set_flipped(human_side == "red")
-        self.controller.play_vs_engine(human_side=human_side, reset_game=True)
+        self.controller.play_vs_engine(engine_id=engine_id, human_side=human_side, reset_game=True)
+
+    def _action_select_bot_engine(self, engine_id: str) -> None:
+        pm = self.controller.play_mode_info()
+        human_side = "red" if pm["mode"] == "vs_bot_red" else "black"
+        self.controller.play_vs_engine(engine_id=engine_id, human_side=human_side, reset_game=False)
 
     def _action_play_hvh(self) -> None:
         self.controller.play_human_vs_human(reset_game=False)
@@ -1160,7 +1289,30 @@ class ArenaMainWindow(QMainWindow):
             act.setCheckable(True)
             act.setChecked(pm["mode"] == mode_key)
             grp.addAction(act)
-        menu.exec(self.toolbar.mapToGlobal(QPoint(96, self.toolbar.height())))
+
+        engines_list = self.controller.list_engines()
+        if engines_list:
+            menu.addSeparator()
+            active_bot_id = pm.get("engine_id") or ""
+            opp_grp = QActionGroup(menu)
+            opp_grp.setExclusive(True)
+            for eng in engines_list:
+                eid = str(eng.get("id") or "")
+                ename = str(eng.get("name") or eid)
+                act = menu.addAction(
+                    f"Bot: {ename}",
+                    lambda _=False, target_id=eid: self._action_select_bot_engine(target_id),
+                )
+                act.setCheckable(True)
+                act.setChecked(eid == active_bot_id)
+                opp_grp.addAction(act)
+
+        geom = self.toolbar.actionGeometry(self._tb_bot) if hasattr(self, "_tb_bot") else None
+        if geom is not None and not geom.isNull():
+            gpos = self.toolbar.mapToGlobal(geom.bottomLeft())
+        else:
+            gpos = self.toolbar.mapToGlobal(QPoint(96, self.toolbar.height()))
+        menu.exec(gpos)
 
     def _action_open_pdn_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -1176,13 +1328,42 @@ class ArenaMainWindow(QMainWindow):
     def _open_recent_file(self, path: str) -> None:
         try:
             self.controller.open_pdn_file(path, index=0)
-            self._current_pdn_path = Path(path)
             self._rebuild_recent_menu()
         except Exception as exc:
             self._on_error("Open File Failed", str(exc))
 
+    def _check_pdn_game_count(self, path: Path) -> int:
+        if not path.is_file():
+            return 0
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+            return len(index_pdn_games(text))
+        except Exception:
+            return 0
+
     def _action_save_pdn(self) -> None:
         if self._current_pdn_path is not None:
+            game_count = self._check_pdn_game_count(self._current_pdn_path)
+            if self._current_pdn_is_multi or game_count > 1:
+                if not self._is_headless:
+                    reply = QMessageBox.warning(
+                        self,
+                        tr("act_save"),
+                        bi(
+                            f"'{self._current_pdn_path.name}' is a multi-game PDN database ({max(game_count, 2)} games).\n"
+                            "Saving directly would overwrite and delete the other games.\n\n"
+                            "Choose 'Save As...' to save the current game to a new file?",
+                            f"'{self._current_pdn_path.name}' เป็นไฟล์ฐานข้อมูลหลายเกม ({max(game_count, 2)} เกม)\n"
+                            "การบันทึกทับโดยตรงจะลบเกมอื่นทั้งหมดในไฟล์\n\n"
+                            "ต้องการใช้ 'บันทึกเป็น...' เพื่อบันทึกเกมนี้เป็นไฟล์ใหม่หรือไม่?",
+                        ),
+                        QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Cancel,
+                        QMessageBox.StandardButton.Save,
+                    )
+                    if reply != QMessageBox.StandardButton.Save:
+                        return
+                self._action_save_pdn_as()
+                return
             try:
                 self.controller.save_pdn_file(self._current_pdn_path)
                 self._rebuild_recent_menu()
@@ -1203,6 +1384,7 @@ class ArenaMainWindow(QMainWindow):
             return
         try:
             self._current_pdn_path = self.controller.save_pdn_file(path)
+            self._current_pdn_is_multi = False
             self._rebuild_recent_menu()
         except Exception as exc:
             self._on_error("Save As Failed", str(exc))
@@ -1266,7 +1448,10 @@ class ArenaMainWindow(QMainWindow):
             self.controller.jump_to_ply(ply)
 
     def _toggle_demo(self) -> None:
-        if self.controller.demo_running:
+        if self.controller.demo_running or (
+            self.controller.black_controller != "human"
+            and self.controller.red_controller != "human"
+        ):
             self.controller.stop_demo()
         else:
             self.controller.start_demo()
@@ -1286,8 +1471,11 @@ class ArenaMainWindow(QMainWindow):
                 {"mode": "movetime", "movetime_ms": self.controller.settings.default_movetime_ms},
                 label="",
             )
+            self.controller.stop_analysis(1)
         else:
             self.controller.set_time_control({"mode": "infinite"}, label="Infinite")
+            if self.controller.list_engines():
+                self.controller.start_analysis(1)
         is_inf = self.controller.time_control.mode == "infinite"
         if hasattr(self, "_act_infinite"):
             self._act_infinite.setChecked(is_inf)
@@ -1302,6 +1490,19 @@ class ArenaMainWindow(QMainWindow):
         elif tc.mode == "depth":
             new_d = max(1, min(30, int((tc.depth or 8) + delta)))
             self.controller.set_time_control({"mode": "depth", "depth": new_d})
+        elif tc.mode == "fischer":
+            factor = 1.5 if delta > 0 else 0.67
+            new_base = max(10_000, min(3_600_000, int(tc.btime_ms * factor)))
+            self.controller.set_time_control(
+                {
+                    "mode": "fischer",
+                    "btime_ms": new_base,
+                    "wtime_ms": new_base,
+                    "binc_ms": tc.binc_ms,
+                    "winc_ms": tc.winc_ms,
+                    "move_overhead_ms": tc.move_overhead_ms,
+                }
+            )
         else:
             self.controller.set_time_control({"mode": "movetime", "movetime_ms": 500 if delta > 0 else 200})
 
@@ -1459,17 +1660,24 @@ class ArenaMainWindow(QMainWindow):
         lines = generate_openings(16, opening_plies=2, seed=random.randint(1, 999999))
         if not lines:
             return
+        self._current_pdn_path = None
+        self._current_pdn_is_multi = False
         chosen = random.choice(lines)
-        self.controller.new_game()
-        for mv in chosen.moves:
-            self.controller.make_move_by_notation(mv.notation)
-        self._set_status_msg(f"Opening: {chosen.label}")
+        self.controller.apply_opening_moves(list(chosen.moves), label=chosen.label)
 
     def _action_speedtest(self) -> None:
-        self.controller.speedtest_engine_async()
+        self.controller.speedtest_engine_async(source="menu")
 
     def _show_pdn_text_dialog(self) -> None:
-        QMessageBox.information(self, "PDN / PGN", self.controller.export_pdn())
+        from .dialogs.pdn_browser import _RawPdnPopup
+
+        dlg = _RawPdnPopup(
+            "PDN / PGN",
+            self.controller.export_pdn(),
+            self.controller.settings.theme,
+            parent=self,
+        )
+        dlg.exec()
 
     def _show_system_info(self) -> None:
         info = (
@@ -1500,7 +1708,8 @@ class ArenaMainWindow(QMainWindow):
         from .dialogs import TournamentDialog
 
         dlg = TournamentDialog(self.controller, parent=self)
-        dlg.exec()
+        if dlg.exec() == dlg.DialogCode.Accepted:
+            self.right_workspace.tabs.setCurrentIndex(1)
 
     def _open_levels_dialog(self) -> None:
         from .dialogs import LevelsDialog
@@ -1515,6 +1724,22 @@ class ArenaMainWindow(QMainWindow):
         dlg = SetupPositionDialog(self.controller, parent=self)
         dlg.exec()
 
+    def _track_modeless_dialog(self, dlg: Any) -> None:
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self._modeless_dialogs.append(dlg)
+
+        def _prune(_obj: Any = None, target: Any = dlg) -> None:
+            try:
+                self._modeless_dialogs.remove(target)
+            except ValueError:
+                pass
+            if self._debug_log_dialog is target:
+                self._debug_log_dialog = None
+
+        if hasattr(dlg, "finished"):
+            dlg.finished.connect(_prune)
+        dlg.destroyed.connect(_prune)
+
     def _open_pdn_browser(self) -> None:
         from .dialogs import PdnBrowserDialog
 
@@ -1523,8 +1748,8 @@ class ArenaMainWindow(QMainWindow):
             parent=self,
             initial_path=str(self._current_pdn_path) if self._current_pdn_path else None,
         )
+        self._track_modeless_dialog(dlg)
         dlg.show()
-        self._modeless_dialogs.append(dlg)
 
     def _open_auto_analysis(self) -> None:
         from .dialogs import AutoAnalysisDialog
@@ -1533,11 +1758,21 @@ class ArenaMainWindow(QMainWindow):
         dlg.exec()
 
     def _open_debug_log_dialog(self) -> None:
+        if self._debug_log_dialog is not None:
+            try:
+                self._debug_log_dialog.show()
+                self._debug_log_dialog.raise_()
+                self._debug_log_dialog.activateWindow()
+                return
+            except RuntimeError:
+                self._debug_log_dialog = None
+
         from .dialogs import DebugLogDialog
 
         dlg = DebugLogDialog(self.controller, parent=self)
+        self._debug_log_dialog = dlg
+        self._track_modeless_dialog(dlg)
         dlg.show()
-        self._modeless_dialogs.append(dlg)
 
     def _open_appearance_dialog(self, initial_section: int = 0) -> None:
         from .dialogs import AppearanceDialog
@@ -1554,15 +1789,27 @@ class ArenaMainWindow(QMainWindow):
     def _open_variation_board_default(self) -> None:
         pv = self.engine_dock.slot_boxes[1].latest_best_pv()
         name = self.engine_dock.slot_boxes[1]._slot_meta.get("name") or "Engine 1"
-        self._open_variation_board(pv, str(name))
+        self._open_variation_board(pv, str(name), slot_num=1)
 
-    def _open_variation_board(self, pv_notations: list[str], engine_name: str = "") -> None:
+    def _open_variation_board(
+        self,
+        pv_notations: list[str],
+        engine_name: str = "",
+        *,
+        slot_num: int | None = None,
+    ) -> None:
         from .dialogs import VariationBoardDialog
 
-        payload = self.controller.get_game_payload()
-        states = payload.get("states") or []
-        vp = int(payload.get("view_ply", payload.get("ply", 0)))
-        fen = states[vp]["fen"] if 0 <= vp < len(states) else payload.get("fen", "")
+        fen = ""
+        if slot_num is not None:
+            locked_fen = self.controller.get_slot_lock_fen(slot_num)
+            if locked_fen:
+                fen = locked_fen
+        if not fen:
+            payload = self.controller.get_game_payload()
+            states = payload.get("states") or []
+            vp = int(payload.get("view_ply", payload.get("ply", 0)))
+            fen = str(states[vp]["fen"] if 0 <= vp < len(states) else payload.get("fen", ""))
         dlg = VariationBoardDialog(
             self.controller,
             str(fen),
@@ -1570,8 +1817,8 @@ class ArenaMainWindow(QMainWindow):
             engine_name=engine_name,
             parent=self,
         )
+        self._track_modeless_dialog(dlg)
         dlg.show()
-        self._modeless_dialogs.append(dlg)
 
     def _open_about_dialog(self) -> None:
         from .dialogs import AboutDialog

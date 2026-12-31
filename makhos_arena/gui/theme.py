@@ -465,13 +465,12 @@ QToolButton:pressed, QToolButton:checked {{
     border-bottom: 1px solid {t.bevel_light};
 }}
 
-/* Compact 20px Status Bar */
+/* Compact Status Bar (HiDPI-safe min-height for Thai diacritics) */
 QStatusBar {{
     background-color: {t.statusbar_bg};
     color: {t.ink};
     border-top: 1px solid {t.border};
-    min-height: 20px;
-    max-height: 22px;
+    min-height: 22px;
     font-size: 8.5pt;
 }}
 QStatusBar::item {{
@@ -508,8 +507,7 @@ QFrame#arenaBevelPanel {{
 QFrame#engineHeaderBar {{
     background-color: {t.header_bg};
     border-bottom: 1px solid {t.border};
-    min-height: 22px;
-    max-height: 24px;
+    min-height: 24px;
 }}
 QGroupBox {{
     background-color: {t.panel_bg};

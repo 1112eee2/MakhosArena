@@ -36,14 +36,12 @@ from ...core import (
     format_position,
     index_to_coord,
     initial_state,
+    legal_moves,
 )
 from ...pdn import parse_pdn_fen
-from ..i18n import get_language, tr
+from ..board_widget import BOARD_PALETTES
+from ..i18n import bi, tr
 from ..theme import get_theme
-
-
-def _bi(en: str, th: str) -> str:
-    return th if get_language() == "th" else en
 
 
 def _opposite_piece(piece: int) -> int:
@@ -110,13 +108,31 @@ class _BoardEditorCanvas(QWidget):
 
     board_changed = Signal()
 
-    def __init__(self, theme_name: str, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        theme_name: str,
+        parent: QWidget | None = None,
+        *,
+        board_theme: str = "wood",
+    ) -> None:
         super().__init__(parent)
         self._theme = get_theme(theme_name)
+        self._board_theme = str(board_theme or "wood").lower()
         self.board: list[int] = [EMPTY] * 32
         self.selected_tool: int = BLACK_MAN
         self.setMinimumSize(304, 304)
         self.setMouseTracking(True)
+
+    def _active_colors(self) -> tuple[QColor, QColor, QColor, QColor]:
+        if self._board_theme in BOARD_PALETTES:
+            l_hex, d_hex, fo_hex, fi_hex = BOARD_PALETTES[self._board_theme]
+            return QColor(l_hex), QColor(d_hex), QColor(fo_hex), QColor(fi_hex)
+        return (
+            QColor(self._theme.board_light),
+            QColor(self._theme.board_dark),
+            QColor(self._theme.board_frame_outer),
+            QColor(self._theme.board_frame_inner),
+        )
 
     def _board_rect(self) -> QRectF:
         side = min(self.width(), self.height()) - 8
@@ -167,16 +183,16 @@ class _BoardEditorCanvas(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         rect = self._board_rect()
 
+        light_c, dark_c, frame_outer, frame_inner = self._active_colors()
+
         # Frame
-        painter.fillRect(rect.adjusted(-3, -3, 3, 3), QColor(self._theme.board_frame_outer))
-        painter.fillRect(rect.adjusted(-1, -1, 1, 1), QColor(self._theme.board_frame_inner))
+        painter.fillRect(rect.adjusted(-3, -3, 3, 3), frame_outer)
+        painter.fillRect(rect.adjusted(-1, -1, 1, 1), frame_inner)
 
         sq_sz = rect.width() / 8.0
         coord_font = QFont("Consolas", max(6, int(sq_sz * 0.18)))
         painter.setFont(coord_font)
 
-        light_c = QColor(self._theme.board_light)
-        dark_c = QColor(self._theme.board_dark)
         coord_c = QColor("#FFF6E2")
 
         for r in range(8):
@@ -217,7 +233,7 @@ class SetupPositionDialog(QDialog):
         main_row.setSpacing(8)
 
         # Left: Interactive 8x8 Board Editor
-        self.canvas = _BoardEditorCanvas(settings.theme, self)
+        self.canvas = _BoardEditorCanvas(settings.theme, self, board_theme=settings.board_theme)
         self.canvas.board_changed.connect(self._on_board_changed)
         main_row.addWidget(self.canvas, 1)
 
@@ -225,17 +241,17 @@ class SetupPositionDialog(QDialog):
         side_col = QVBoxLayout()
         side_col.setSpacing(6)
 
-        pal_box = QGroupBox(_bi("Piece Palette", "เลือกตัวหมาก"), self)
+        pal_box = QGroupBox(bi("Piece Palette", "เลือกตัวหมาก"), self)
         pal_lay = QVBoxLayout(pal_box)
         pal_lay.setSpacing(4)
         self._tool_group = QButtonGroup(self)
         self._tool_group.setExclusive(True)
         tools = [
-            (_bi("Black Man (1st)", "เบี้ยดำ (เดินก่อน)"), BLACK_MAN),
-            (_bi("Black King", "ฮอสดำ"), BLACK_KING),
-            (_bi("Red Man (2nd)", "เบี้ยแดง (เดินหลัง)"), RED_MAN),
-            (_bi("Red King", "ฮอสแดง"), RED_KING),
-            (_bi("Eraser (Clear)", "ยางลบ (ลบหมาก)"), EMPTY),
+            (bi("Black Man (1st)", "เบี้ยดำ (เดินก่อน)"), BLACK_MAN),
+            (bi("Black King", "ฮอสดำ"), BLACK_KING),
+            (bi("Red Man (2nd)", "เบี้ยแดง (เดินหลัง)"), RED_MAN),
+            (bi("Red King", "ฮอสแดง"), RED_KING),
+            (bi("Eraser (Clear)", "ยางลบ (ลบหมาก)"), EMPTY),
         ]
         for label, piece_val in tools:
             btn = QPushButton(label, pal_box)
@@ -246,7 +262,7 @@ class SetupPositionDialog(QDialog):
         self._tool_group.idClicked.connect(self._on_tool_selected)
 
         hint = QLabel(
-            _bi("L-Click: place | R-Click: opposite | Shift+Click: clear", "คลิกซ้าย: วาง | คลิกขวา: สีตรงข้าม | Shift+คลิก: ลบ"),
+            bi("L-Click: place | R-Click: opposite | Shift+Click: clear", "คลิกซ้าย: วาง | คลิกขวา: สีตรงข้าม | Shift+คลิก: ลบ"),
             pal_box,
         )
         hint.setWordWrap(True)
@@ -255,7 +271,7 @@ class SetupPositionDialog(QDialog):
         side_col.addWidget(pal_box)
 
         # Live counter & Side to Move
-        state_box = QGroupBox(_bi("Position Info", "สถานะตำแหน่ง"), self)
+        state_box = QGroupBox(bi("Position Info", "สถานะตำแหน่ง"), self)
         state_lay = QVBoxLayout(state_box)
         state_lay.setSpacing(4)
 
@@ -263,9 +279,9 @@ class SetupPositionDialog(QDialog):
         state_lay.addWidget(self.lbl_counts)
 
         turn_row = QHBoxLayout()
-        turn_row.addWidget(QLabel(_bi("To Move:", "ตาเดิน:"), state_box))
-        self.rb_black = QRadioButton(_bi("Black", "ดำ"), state_box)
-        self.rb_red = QRadioButton(_bi("Red", "แดง"), state_box)
+        turn_row.addWidget(QLabel(bi("To Move:", "ตาเดิน:"), state_box))
+        self.rb_black = QRadioButton(bi("Black", "ดำ"), state_box)
+        self.rb_red = QRadioButton(bi("Red", "แดง"), state_box)
         self.rb_black.setChecked(True)
         self.rb_black.toggled.connect(self._sync_fen_and_validation)
         turn_row.addWidget(self.rb_black)
@@ -273,7 +289,7 @@ class SetupPositionDialog(QDialog):
         state_lay.addLayout(turn_row)
 
         rev_row = QHBoxLayout()
-        rev_row.addWidget(QLabel(_bi("Reversible plies:", "ตาเดินไม่กิน/เข้าฮอส:"), state_box))
+        rev_row.addWidget(QLabel(bi("Reversible plies:", "ตาเดินไม่กิน/เข้าฮอส:"), state_box))
         self.sp_rev = QSpinBox(state_box)
         self.sp_rev.setRange(0, 200)
         self.sp_rev.valueChanged.connect(self._sync_fen_and_validation)
@@ -282,29 +298,29 @@ class SetupPositionDialog(QDialog):
         side_col.addWidget(state_box)
 
         # Board quick transforms
-        edit_box = QGroupBox(_bi("Transform", "จัดกระดาน"), self)
+        edit_box = QGroupBox(bi("Transform", "จัดกระดาน"), self)
         edit_lay = QVBoxLayout(edit_box)
         edit_lay.setSpacing(3)
 
         r1 = QHBoxLayout()
-        b_clear = QPushButton(_bi("Clear Board", "ล้างกระดาน"), edit_box)
+        b_clear = QPushButton(bi("Clear Board", "ล้างกระดาน"), edit_box)
         b_clear.clicked.connect(self._clear_board)
-        b_init = QPushButton(_bi("Initial Position", "ตำแหน่งเริ่มต้น"), edit_box)
+        b_init = QPushButton(bi("Initial Position", "ตำแหน่งเริ่มต้น"), edit_box)
         b_init.clicked.connect(self._reset_initial)
         r1.addWidget(b_clear)
         r1.addWidget(b_init)
         edit_lay.addLayout(r1)
 
         r2 = QHBoxLayout()
-        b_mh = QPushButton(_bi("Mirror H", "พลิกแนวนอน"), edit_box)
+        b_mh = QPushButton(bi("Mirror H", "พลิกแนวนอน"), edit_box)
         b_mh.clicked.connect(self._mirror_horizontal)
-        b_mv = QPushButton(_bi("Mirror V", "พลิกแนวตั้ง"), edit_box)
+        b_mv = QPushButton(bi("Mirror V", "พลิกแนวตั้ง"), edit_box)
         b_mv.clicked.connect(self._mirror_vertical)
         r2.addWidget(b_mh)
         r2.addWidget(b_mv)
         edit_lay.addLayout(r2)
 
-        b_sw = QPushButton(_bi("Switch Colors", "สลับสีหมาก"), edit_box)
+        b_sw = QPushButton(bi("Switch Colors", "สลับสีหมาก"), edit_box)
         b_sw.clicked.connect(self._switch_colors)
         edit_lay.addWidget(b_sw)
 
@@ -317,9 +333,9 @@ class SetupPositionDialog(QDialog):
         fen_row = QHBoxLayout()
         fen_row.addWidget(QLabel("FEN:", self))
         self.ed_fen = QLineEdit(self)
-        self.btn_load_fen = QPushButton(_bi("Load FEN", "โหลด FEN"), self)
+        self.btn_load_fen = QPushButton(bi("Load FEN", "โหลด FEN"), self)
         self.btn_load_fen.clicked.connect(self._load_fen_text)
-        self.btn_copy_fen = QPushButton(_bi("Copy FEN", "คัดลอก FEN"), self)
+        self.btn_copy_fen = QPushButton(bi("Copy FEN", "คัดลอก FEN"), self)
         self.btn_copy_fen.clicked.connect(self._copy_fen)
         fen_row.addWidget(self.ed_fen, 1)
         fen_row.addWidget(self.btn_load_fen)
@@ -334,7 +350,8 @@ class SetupPositionDialog(QDialog):
         btns = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, self
         )
-        btns.button(QDialogButtonBox.StandardButton.Ok).setText(tr("btn_ok"))
+        self._btn_ok = btns.button(QDialogButtonBox.StandardButton.Ok)
+        self._btn_ok.setText(tr("btn_ok"))
         btns.button(QDialogButtonBox.StandardButton.Cancel).setText(tr("btn_cancel"))
         btns.accepted.connect(self._on_ok)
         btns.rejected.connect(self.reject)
@@ -363,6 +380,13 @@ class SetupPositionDialog(QDialog):
         return BLACK if self.rb_black.isChecked() else RED
 
     def _validate_state(self) -> tuple[State | None, str]:
+        has_black = any(p in (BLACK_MAN, BLACK_KING) for p in self.canvas.board)
+        has_red = any(p in (RED_MAN, RED_KING) for p in self.canvas.board)
+        if not has_black or not has_red:
+            return None, bi(
+                "Both Black and Red must have at least 1 piece.",
+                "ทั้งฝ่ายดำและฝ่ายแดงต้องมีหมากอย่างน้อยฝั่งละ 1 ตัว",
+            )
         try:
             st = State(
                 board=tuple(self.canvas.board),
@@ -370,9 +394,14 @@ class SetupPositionDialog(QDialog):
                 reversible_plies=int(self.sp_rev.value()),
                 ply=0,
             )
-            return st, ""
         except ValueError as exc:
             return None, str(exc)
+        if not legal_moves(st):
+            return None, bi(
+                "Side to move has no legal moves.",
+                "ฝ่ายที่ต้องเดินไม่มีตาเดินที่ถูกกติกา",
+            )
+        return st, ""
 
     def _sync_fen_and_validation(self) -> None:
         bm = sum(1 for p in self.canvas.board if p == BLACK_MAN)
@@ -380,7 +409,7 @@ class SetupPositionDialog(QDialog):
         rm = sum(1 for p in self.canvas.board if p == RED_MAN)
         rk = sum(1 for p in self.canvas.board if p == RED_KING)
         self.lbl_counts.setText(
-            _bi(
+            bi(
                 f"Black: {bm}M / {bk}K   |   Red: {rm}M / {rk}K",
                 f"ดำ: เบี้ย {bm} / ฮอส {bk}   |   แดง: เบี้ย {rm} / ฮอส {rk}",
             )
@@ -388,11 +417,13 @@ class SetupPositionDialog(QDialog):
         st, err = self._validate_state()
         if st is not None:
             self.ed_fen.setText(format_position(st))
-            self.lbl_valid.setText(_bi("Valid Thai Makhos position", "ตำแหน่งถูกต้องตามกติกา"))
+            self.lbl_valid.setText(bi("Valid Thai Makhos position", "ตำแหน่งถูกต้องตามกติกา"))
             self.lbl_valid.setStyleSheet("color: #1B7A2F; font-weight: 600;")
+            self._btn_ok.setEnabled(True)
         else:
             self.lbl_valid.setText(f"Invalid: {err}")
             self.lbl_valid.setStyleSheet("color: #C02626; font-weight: 600;")
+            self._btn_ok.setEnabled(False)
 
     def _clear_board(self) -> None:
         self.canvas.board = [EMPTY] * 32
@@ -431,6 +462,10 @@ class SetupPositionDialog(QDialog):
             nc = 7 - c
             dst = coord_to_index(nr, nc)
             if dst is not None:
+                if piece == BLACK_MAN and nr == 0:
+                    piece = BLACK_KING
+                elif piece == RED_MAN and nr == 7:
+                    piece = RED_KING
                 new_b[dst] = piece
         self.canvas.board = new_b
         self.canvas.update()
@@ -467,7 +502,7 @@ class SetupPositionDialog(QDialog):
             self.canvas.update()
             self._sync_fen_and_validation()
         except Exception as exc:
-            QMessageBox.warning(self, _bi("Invalid FEN", "FEN ไม่ถูกต้อง"), str(exc))
+            QMessageBox.warning(self, bi("Invalid FEN", "FEN ไม่ถูกต้อง"), str(exc))
 
     def _copy_fen(self) -> None:
         cb = QApplication.clipboard()
@@ -479,7 +514,7 @@ class SetupPositionDialog(QDialog):
         if st is None:
             QMessageBox.warning(
                 self,
-                _bi("Invalid Position", "ตำแหน่งไม่ถูกต้อง"),
+                bi("Invalid Position", "ตำแหน่งไม่ถูกต้อง"),
                 err,
             )
             return

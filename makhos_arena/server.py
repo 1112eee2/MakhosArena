@@ -9,43 +9,39 @@ Concurrent Tournament / Gauntlet / SPRT Studio, Board Editor, and Settings.
 from __future__ import annotations
 
 import asyncio
-from collections import Counter
 from datetime import datetime, timezone
 import json
+import logging
+import os
 from pathlib import Path
 import threading
 import time
 from typing import Any
+from urllib.parse import urlparse
 
 from aiohttp import WSMsgType, web
 
+from . import __version__
 from .analysis import annotate_game
-from .config import APP_ROOT, BUNDLE_ROOT, ArenaSettings, ConfigStore, EngineConfig, GlobalOverrides
+from .config import APP_ROOT, BUNDLE_ROOT, ArenaSettings, ConfigStore, EngineConfig
 from .core import (
     BLACK,
-    EMPTY,
-    RED,
     Move,
     State,
-    apply_move,
     format_position,
-    initial_state,
     legal_moves,
     outcome,
-    parse_position,
     piece_counts,
     resolve_move_by_notation,
     resolve_move_by_path,
-    rules_for_profile,
 )
 from .engines import EngineInfo, EngineManager, TimeControl
 from .pdn import (
     PdnError,
-    build_pdn_game,
     filter_pdn_games,
     format_pdn_game,
-    format_pdn_match,
     index_pdn_games,
+    parse_pdn_fen,
     parse_pdn_game_at,
     parse_pdn_games,
     summarize_pdn_match,
@@ -55,7 +51,6 @@ from .session import (
     LiveGameSession,
     format_score_text as _format_score_text,
     move_to_dict as _move_to_dict,
-    snapshot_dict as _snapshot_dict,
     turn_int as _turn_int,
     turn_str as _turn_str,
 )
@@ -68,7 +63,40 @@ from .tournament import (
     normalize_tournament_payload as _normalize_tournament_payload,
 )
 
+logger = logging.getLogger(__name__)
 UI_DIR = (BUNDLE_ROOT / "ui") if (BUNDLE_ROOT / "ui").is_dir() else (APP_ROOT / "ui")
+
+_STRUCTURAL_ENGINE_FIELDS = (
+    "protocol",
+    "command",
+    "working_dir",
+    "adapter_path",
+    "adapter_kwargs",
+    "env",
+)
+
+
+def _map_theme_to_web(theme: str) -> str:
+    """Map desktop Qt6 theme names to the Web UI 'light'/'dark' selector."""
+    t = str(theme or "").strip().lower()
+    if t in ("obsidian", "dark"):
+        return "dark"
+    return "light"
+
+
+def _format_score_text_first_mover(info: EngineInfo, turn: int) -> str:
+    """Format score text from Black (first-mover) perspective."""
+    sign = 1 if turn == BLACK else -1
+    if info.score_mate is not None:
+        m = int(info.score_mate) * sign
+        return f"M{m}" if m > 0 else f"-M{abs(m)}"
+    if info.score_tb is not None:
+        tb = int(info.score_tb) * sign
+        return f"TB{tb:+d}"
+    if info.score_cp is not None:
+        cp = int(info.score_cp) * sign
+        return f"{cp / 100.0:+.2f}"
+    return "0.00"
 
 
 def _engine_config_for_ui(cfg: EngineConfig) -> dict[str, Any]:
@@ -84,7 +112,7 @@ def _engine_config_for_ui(cfg: EngineConfig) -> dict[str, Any]:
 def _settings_for_ui(settings: ArenaSettings) -> dict[str, Any]:
     d = settings.to_dict()
     # Provide UI-friendly aliases alongside canonical ArenaSettings keys
-    d["ui_theme"] = settings.theme
+    d["ui_theme"] = _map_theme_to_web(settings.theme)
     d["sounds"] = settings.sound_enabled
     d["show_arrows"] = settings.show_pv_arrows
     return d
@@ -122,8 +150,11 @@ class ArenaServer:
         self._ws_clients: set[web.WebSocketResponse] = set()
         self._runner: web.AppRunner | None = None
         self._site: web.TCPSite | None = None
+        self._game_gen_lock = threading.RLock()
+        self._game_gen: int = 0
         self._analysis_lock = threading.RLock()
         self._analysis_states: dict[int, State] = {}
+        self._analysis_gen: dict[int, int] = {1: 0, 2: 0}
 
         # Subscribe to engine debug logs and tournament events
         self.engine_manager.add_debug_listener(self._on_debug_log)
@@ -135,8 +166,61 @@ class ArenaServer:
     def url(self) -> str:
         return f"http://{self.host}:{self.port}"
 
+    def _is_allowed_origin(self, request: web.Request, origin: str) -> bool:
+        raw = origin.strip()
+        if not raw or raw.lower() == "null":
+            return False
+        parsed = urlparse(raw)
+        if parsed.scheme not in ("http", "https"):
+            return False
+        origin_host = (parsed.hostname or "").strip().lower()
+        if not origin_host:
+            return False
+        allowed_hosts = {"127.0.0.1", "localhost", "::1"}
+        bound_host = (self.host or "").strip().strip("[]").lower()
+        if bound_host and bound_host not in ("0.0.0.0", "::"):
+            allowed_hosts.add(bound_host)
+        req_host_header = (request.host or "").strip()
+        if req_host_header:
+            req_parsed = urlparse(f"http://{req_host_header}")
+            if req_parsed.hostname:
+                allowed_hosts.add(req_parsed.hostname.lower())
+        if origin_host not in allowed_hosts:
+            return False
+        if self.port > 0 and parsed.port is not None and parsed.port != self.port:
+            return False
+        return True
+
+    @web.middleware
+    async def _origin_check_middleware(
+        self, request: web.Request, handler: web.Handler
+    ) -> web.StreamResponse:
+        origin = request.headers.get("Origin", "").strip()
+        if origin:
+            is_mutating_api = request.path.startswith("/api/") and request.method.upper() not in (
+                "GET",
+                "HEAD",
+                "OPTIONS",
+            )
+            is_ws = request.path == "/ws"
+            if (is_mutating_api or is_ws) and not self._is_allowed_origin(request, origin):
+                logger.warning(
+                    "Blocked cross-origin %s %s from Origin=%s",
+                    request.method,
+                    request.path,
+                    origin,
+                )
+                return web.json_response(
+                    {"error": f"Forbidden Origin: {origin}"},
+                    status=403,
+                )
+        return await handler(request)
+
     def _build_app(self) -> web.Application:
-        app = web.Application(client_max_size=32 * 1024 * 1024)
+        app = web.Application(
+            client_max_size=32 * 1024 * 1024,
+            middlewares=[self._origin_check_middleware],
+        )
         app.router.add_get("/", self._handle_index)
         app.router.add_get("/index.html", self._handle_index)
         app.router.add_get("/styles.css", self._handle_static_file)
@@ -163,6 +247,7 @@ class ArenaServer:
         app.router.add_post("/api/game/undo", self._handle_game_undo)
         app.router.add_post("/api/game/resign", self._handle_game_resign)
         app.router.add_post("/api/game/adjudicate", self._handle_game_adjudicate)
+        app.router.add_post("/api/game/annotate-move", self._handle_game_annotate_move)
         app.router.add_post("/api/game/hint", self._handle_game_hint)
         app.router.add_post("/api/game/engine-move", self._handle_game_engine_move)
         app.router.add_post("/api/game/export-pgn", self._handle_game_export_pgn)
@@ -235,34 +320,63 @@ class ArenaServer:
         for ws in list(self._ws_clients):
             try:
                 await ws.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Error closing WebSocket client: %s", exc)
         self._ws_clients.clear()
 
         # Stop background tournament & engines in worker thread so loop never stalls
         def _cleanup_sync() -> None:
             try:
                 self.tournament_runner.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Error closing tournament runner: %s", exc)
             try:
                 self.engine_manager.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Error closing engine manager: %s", exc)
 
         await asyncio.to_thread(_cleanup_sync)
+
+    def _bump_game_gen(self) -> int:
+        with self._game_gen_lock:
+            self._game_gen += 1
+            return self._game_gen
+
+    def _stop_play_slots_sync(self) -> None:
+        for slot in ("play_black", "play_white"):
+            drv = self.engine_manager.get_slot(slot)
+            if drv is not None:
+                try:
+                    drv.stop_search()
+                except Exception as exc:
+                    logger.debug("Failed stopping %s search: %s", slot, exc)
 
     # ------------------------------------------------------------------
     # WebSocket Broadcast Helpers
     # ------------------------------------------------------------------
+    @staticmethod
+    def _log_task_exception(task: asyncio.Task[Any]) -> None:
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            logger.debug("WebSocket broadcast task failed: %s", exc)
+
     def _broadcast_threadsafe(self, payload: dict[str, Any]) -> None:
         loop = self._loop
         if loop is None or loop.is_closed() or not self._ws_clients:
             return
+
+        def _schedule() -> None:
+            if not self._ws_clients:
+                return
+            task = loop.create_task(self._broadcast(payload))
+            task.add_done_callback(self._log_task_exception)
+
         try:
-            loop.call_soon_threadsafe(asyncio.create_task, self._broadcast(payload))
-        except RuntimeError:
-            pass
+            loop.call_soon_threadsafe(_schedule)
+        except RuntimeError as exc:
+            logger.debug("Skipped WS broadcast; event loop closed: %s", exc)
 
     async def _broadcast(self, payload: dict[str, Any]) -> None:
         if not self._ws_clients:
@@ -275,7 +389,8 @@ class ArenaServer:
                 continue
             try:
                 await ws.send_str(raw)
-            except Exception:
+            except Exception as exc:
+                logger.debug("Dropping unresponsive WS client: %s", exc)
                 dead.append(ws)
         for ws in dead:
             self._ws_clients.discard(ws)
@@ -284,28 +399,46 @@ class ArenaServer:
         self._broadcast_threadsafe({"type": "debug_log", **entry})
 
     def _on_tournament_event(self, event: dict[str, Any]) -> None:
-        tid = event.get("tournament_id") or event.get("id")
-        if tid:
+        ev_type = str(event.get("type") or "update")
+        tid = event.get("tid") or event.get("tournament_id") or event.get("id")
+        if ev_type == "tournament_live_move":
+            live_payload = {k: v for k, v in event.items() if k != "type"}
+            self._broadcast_threadsafe(
+                {
+                    "type": "tournament_update",
+                    "event": "tournament_live_move",
+                    "tid": tid,
+                    "live_game": live_payload,
+                }
+            )
+            return
+
+        if tid and ev_type in (
+            "tournament_game_finished",
+            "tournament_status",
+            "tournament_error",
+        ):
             try:
                 detail = self.tournament_runner.get_tournament(tid)
                 norm = _normalize_tournament_payload(detail)
                 self._broadcast_threadsafe(
                     {
                         "type": "tournament_update",
-                        "event": event.get("type", "update"),
+                        "event": ev_type,
+                        "tid": tid,
                         "tournament": norm,
                     }
                 )
                 return
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed building tournament update for %s: %s", tid, exc)
         self._broadcast_threadsafe({"type": "tournament_update", "event": event})
 
     async def _handle_ws(self, request: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(heartbeat=30.0)
         await ws.prepare(request)
         self._ws_clients.add(ws)
-        await ws.send_json({"type": "hello", "version": "1.0.0"})
+        await ws.send_json({"type": "hello", "version": __version__})
         try:
             async for msg in ws:
                 if msg.type == WSMsgType.TEXT:
@@ -353,6 +486,7 @@ class ArenaServer:
             {
                 "ok": True,
                 "service": "MakhosArena",
+                "version": __version__,
                 "engines": len(self.engine_manager.list_engines()),
                 "slots": self.engine_manager.slot_status(),
                 "ws_clients": len(self._ws_clients),
@@ -398,12 +532,13 @@ class ArenaServer:
         body = await _read_json(request)
         s = self.store.load_settings()
         merged = s.global_overrides.to_dict()
-        for key in ("enabled", "hash_mb", "threads", "own_book", "tb_dir", "isa_tier", "rules_profile"):
+        for key in ("enabled", "hash_mb", "threads", "own_book", "tb_dir", "eval_file", "isa_tier", "rules_profile"):
             if key in body:
-                merged[key] = body[key]
-        if "enabled" not in body:
-            merged["enabled"] = True
+                merged[key] = bool(body[key]) if key == "enabled" else body[key]
         updated = self.store.update_settings({"global_overrides": merged})
+        await asyncio.to_thread(
+            self.engine_manager.apply_global_overrides_to_loaded, updated.global_overrides
+        )
         return web.json_response({"overrides": updated.global_overrides.to_dict()})
 
     # ------------------------------------------------------------------
@@ -416,12 +551,21 @@ class ArenaServer:
         body = await _read_json(request, allow_empty=True)
         rules_profile = str(body.get("rules_profile") or "project")
         fen = (body.get("fen") or "").strip()
+        raw_rev = body.get("reversible_plies")
+        rev_plies = 0
+        if raw_rev is not None and raw_rev != "":
+            try:
+                rev_plies = max(0, int(raw_rev))
+            except (TypeError, ValueError):
+                return web.json_response({"error": "reversible_plies must be an integer"}, status=400)
         start_st: State | None = None
         if fen:
             try:
-                start_st = parse_position(fen)
-            except Exception as exc:
+                start_st = parse_pdn_fen(fen, reversible_plies=rev_plies)
+            except (PdnError, ValueError) as exc:
                 return web.json_response({"error": f"Invalid FEN: {exc}"}, status=400)
+        self._bump_game_gen()
+        await asyncio.to_thread(self._stop_play_slots_sync)
         self.game.reset(
             rules_profile=rules_profile,
             start_state=start_st,
@@ -432,39 +576,48 @@ class ArenaServer:
 
     async def _handle_game_move(self, request: web.Request) -> web.Response:
         body = await _read_json(request)
-        cur = self.game.current
-        mv: Move | None = None
-        try:
-            if body.get("path"):
-                mv = resolve_move_by_path(cur, [int(x) for x in body["path"]])
-            if mv is None and body.get("notation"):
-                mv = resolve_move_by_notation(cur, str(body["notation"]))
-        except ValueError as exc:
-            return web.json_response({"error": str(exc)}, status=400)
-        if mv is None:
-            return web.json_response({"error": "Illegal or unrecognized move"}, status=400)
-        try:
-            self.game.apply(
-                mv,
-                comment=str(body.get("comment") or ""),
-                nag=str(body.get("nag") or ""),
-            )
-        except Exception as exc:
-            return web.json_response({"error": str(exc)}, status=400)
-        payload = self.game.to_payload()
+        with self.game.lock:
+            cur = self.game.current
+            mv: Move | None = None
+            try:
+                if body.get("path"):
+                    mv = resolve_move_by_path(cur, [int(x) for x in body["path"]])
+                if mv is None and body.get("notation"):
+                    mv = resolve_move_by_notation(cur, str(body["notation"]))
+            except (ValueError, TypeError) as exc:
+                return web.json_response({"error": str(exc)}, status=400)
+            if mv is None:
+                return web.json_response({"error": "Illegal or unrecognized move"}, status=400)
+            try:
+                self.game.apply(
+                    mv,
+                    comment=str(body.get("comment") or ""),
+                    nag=str(body.get("nag") or ""),
+                )
+            except Exception as exc:
+                return web.json_response({"error": str(exc)}, status=400)
+            self._bump_game_gen()
+            payload = self.game.to_payload()
         payload["played_move"] = _move_to_dict(mv)
         return web.json_response(payload)
 
     async def _handle_game_undo(self, request: web.Request) -> web.Response:
         body = await _read_json(request, allow_empty=True)
-        steps = int(body.get("steps") or 1)
+        try:
+            steps = int(body.get("steps") or 1)
+        except (TypeError, ValueError):
+            return web.json_response({"error": "steps must be an integer"}, status=400)
+        self._bump_game_gen()
+        await asyncio.to_thread(self._stop_play_slots_sync)
         self.game.undo(steps)
         return web.json_response(self.game.to_payload())
 
     async def _handle_game_resign(self, request: web.Request) -> web.Response:
         body = await _read_json(request, allow_empty=True)
-        side = str(body.get("side") or _turn_str(self.game.current.turn)).lower()
+        self._bump_game_gen()
+        await asyncio.to_thread(self._stop_play_slots_sync)
         with self.game.lock:
+            side = str(body.get("side") or _turn_str(self.game.current.turn)).lower()
             self.game.forced_result = "0-1" if side in ("black", "b") else "1-0"
             self.game.forced_reason = "resignation"
         return web.json_response(self.game.to_payload())
@@ -474,10 +627,28 @@ class ArenaServer:
         res = str(body.get("result") or "1/2-1/2")
         if res not in ("1-0", "0-1", "1/2-1/2"):
             return web.json_response({"error": "Invalid adjudication result"}, status=400)
+        self._bump_game_gen()
+        await asyncio.to_thread(self._stop_play_slots_sync)
         with self.game.lock:
             self.game.forced_result = res
             self.game.forced_reason = str(body.get("reason") or "adjudicated")
         return web.json_response(self.game.to_payload())
+
+    async def _handle_game_annotate_move(self, request: web.Request) -> web.Response:
+        body = await _read_json(request)
+        try:
+            ply = int(body.get("ply"))
+        except (TypeError, ValueError):
+            return web.json_response({"error": "ply must be a 1-based integer"}, status=400)
+        with self.game.lock:
+            if ply < 1 or ply > len(self.game.moves):
+                return web.json_response({"error": f"Invalid ply {ply}"}, status=400)
+            if "comment" in body:
+                self.game.set_move_comment(ply, str(body.get("comment") or ""))
+            if "nag" in body:
+                self.game.set_move_nag(ply, str(body.get("nag") or ""))
+            payload = self.game.to_payload()
+        return web.json_response(payload)
 
     async def _handle_game_hint(self, request: web.Request) -> web.Response:
         body = await _read_json(request)
@@ -485,16 +656,32 @@ class ArenaServer:
         if not engine_id:
             return web.json_response({"error": "engine_id is required"}, status=400)
         fen = (body.get("fen") or "").strip()
-        st = parse_position(fen) if fen else self.game.current
-        movetime_ms = max(20, int(body.get("movetime_ms") or 250))
-        rules_profile = str(body.get("rules_profile") or self.game.rules_profile)
+        if fen:
+            try:
+                st = parse_pdn_fen(fen)
+            except (PdnError, ValueError) as exc:
+                return web.json_response({"error": f"Invalid FEN: {exc}"}, status=400)
+            history: list[Move] = []
+            start_st: State | None = None
+            rules_profile = str(body.get("rules_profile") or self.game.rules_profile)
+        else:
+            with self.game.lock:
+                st = self.game.current
+                history = list(self.game.moves)
+                start_st = self.game.start_state
+                rules_profile = str(body.get("rules_profile") or self.game.rules_profile)
+        try:
+            movetime_ms = max(20, int(body.get("movetime_ms") or 250))
+        except (TypeError, ValueError):
+            return web.json_response({"error": "movetime_ms must be an integer"}, status=400)
 
         def _run_hint() -> dict[str, Any]:
             drv = self.engine_manager.load_slot("play_hint", engine_id)
             tc = TimeControl(mode="movetime", movetime_ms=movetime_ms)
-            sr = drv.go(st, [], tc, rules_profile=rules_profile)
+            sr = drv.go(st, history, tc, rules_profile=rules_profile, start_state=start_st)
             cp, score_text = _format_score_text(sr.info)
             eval_fm = cp if (cp is not None and st.turn == BLACK) else (-cp if cp is not None else None)
+            score_text_fm = _format_score_text_first_mover(sr.info, st.turn)
             return {
                 "bestmove": sr.move.notation,
                 "notation": sr.move.notation,
@@ -502,6 +689,7 @@ class ArenaServer:
                 "score_cp": cp,
                 "eval_first_mover_cp": eval_fm,
                 "score_text": score_text,
+                "score_text_first_mover": score_text_fm,
                 "depth": sr.info.depth,
                 "nodes": sr.info.nodes,
                 "nps": sr.info.nps,
@@ -512,6 +700,7 @@ class ArenaServer:
             res = await asyncio.to_thread(_run_hint)
             return web.json_response(res)
         except Exception as exc:
+            logger.warning("Hint search failed for %s: %s", engine_id, exc)
             return web.json_response({"error": str(exc)}, status=400)
 
     async def _handle_game_engine_move(self, request: web.Request) -> web.Response:
@@ -522,80 +711,85 @@ class ArenaServer:
 
         with self.game.lock:
             cur = self.game.current
+            rep = self.game.repetition_counts[cur.position_key]
+            st_out = outcome(cur, repetition_count=rep, rules=self.game.rules)
+            if self.game.forced_result is not None or st_out.terminal:
+                return web.json_response({"error": "Game is already finished"}, status=400)
             history = list(self.game.moves)
+            start_st = self.game.start_state
             rules_profile = str(body.get("rules_profile") or self.game.rules_profile)
             slot = "play_black" if cur.turn == BLACK else "play_white"
+            with self._game_gen_lock:
+                req_gen = self._game_gen
 
-        if "depth" in body and body["depth"]:
-            tc = TimeControl(mode="depth", depth=int(body["depth"]))
-        elif "btime_ms" in body or "wtime_ms" in body:
-            tc = TimeControl(
-                mode="fischer",
-                btime_ms=max(50, int(body.get("btime_ms") or 30000)),
-                wtime_ms=max(50, int(body.get("wtime_ms") or 30000)),
-                binc_ms=max(0, int(body.get("binc_ms") or 0)),
-                winc_ms=max(0, int(body.get("winc_ms") or 0)),
-            )
-        else:
-            tc = TimeControl(mode="movetime", movetime_ms=max(20, int(body.get("movetime_ms") or 300)))
+        try:
+            if "depth" in body and body["depth"]:
+                tc = TimeControl(mode="depth", depth=int(body["depth"]))
+            elif "btime_ms" in body or "wtime_ms" in body:
+                tc = TimeControl(
+                    mode="fischer",
+                    btime_ms=max(50, int(body.get("btime_ms") or 30000)),
+                    wtime_ms=max(50, int(body.get("wtime_ms") or 30000)),
+                    binc_ms=max(0, int(body.get("binc_ms") or 0)),
+                    winc_ms=max(0, int(body.get("winc_ms") or 0)),
+                )
+            else:
+                tc = TimeControl(mode="movetime", movetime_ms=max(20, int(body.get("movetime_ms") or 300)))
+        except (TypeError, ValueError) as exc:
+            return web.json_response({"error": f"Invalid time control: {exc}"}, status=400)
 
         def _search() -> Any:
             drv = self.engine_manager.load_slot(slot, engine_id)
             if len(history) == 0:
                 drv.new_game(rules_profile)
-            return drv.go(cur, history, tc, rules_profile=rules_profile)
+            return drv.go(cur, history, tc, rules_profile=rules_profile, start_state=start_st)
 
         try:
             sr = await asyncio.to_thread(_search)
         except Exception as exc:
+            logger.warning("Engine move search failed for %s: %s", engine_id, exc)
             return web.json_response({"error": str(exc)}, status=500)
 
         cp, score_text = _format_score_text(sr.info)
         eval_fm = cp if (cp is not None and cur.turn == BLACK) else (-cp if cp is not None else None)
-        self.game.apply(
-            sr.move,
-            eval_cp=eval_fm,
-            time_ms=int(round(sr.elapsed_ms)),
-        )
-        payload = self.game.to_payload()
+        score_text_fm = _format_score_text_first_mover(sr.info, cur.turn)
+
+        with self.game.lock:
+            with self._game_gen_lock:
+                if self._game_gen != req_gen:
+                    return web.json_response(
+                        {"stale": True, "error": "Game state changed during engine search", **self.game.to_payload()},
+                        status=409,
+                    )
+            try:
+                self.game.apply(
+                    sr.move,
+                    eval_cp=eval_fm,
+                    depth=sr.info.depth,
+                    time_ms=int(round(sr.elapsed_ms)),
+                )
+            except Exception as exc:
+                return web.json_response({"error": str(exc)}, status=409)
+            self._bump_game_gen()
+            payload = self.game.to_payload()
+
         payload["played_move"] = _move_to_dict(sr.move)
         payload["eval_cp"] = eval_fm
         payload["score_text"] = score_text
+        payload["score_text_first_mover"] = score_text_fm
         payload["depth"] = sr.info.depth
         payload["nodes"] = sr.info.nodes
         payload["nps"] = sr.info.nps
         return web.json_response(payload)
 
     def _build_current_pdn_text(self, body: dict[str, Any]) -> str:
-        with self.game.lock:
-            black_name = str(body.get("black_name") or self.game.black_name or "Black")
-            white_name = str(body.get("white_name") or self.game.white_name or "White")
-            comments = body.get("comments")
-            nags = body.get("nags")
-            if comments is None:
-                comments = [m.get("comment") or "" for m in self.game.move_meta]
-            if nags is None:
-                nags = [m.get("nag") or "" for m in self.game.move_meta]
-            payload = self.game.to_payload()
-            tags = dict(self.game.tags)
-            tags.setdefault("Event", "MakhosArena Match")
-            tags.setdefault("Site", "MakhosArena")
-            tags.setdefault("Date", datetime.now(timezone.utc).strftime("%Y.%m.%d"))
-            tags["Black"] = black_name
-            tags["White"] = white_name
-            tags["Result"] = payload["result"]
-            if payload["reason"]:
-                tags["Termination"] = payload["reason"]
-            game = build_pdn_game(
-                list(self.game.moves),
-                tags=tags,
-                comments=comments,
-                nags=nags,
-                start=self.game.start_state,
-                result=payload["result"],
-                rules_profile=self.game.rules_profile,
-            )
-            return format_pdn_game(game, include_comments=True)
+        return self.game.export_pdn(
+            black_name=body.get("black_name") or None,
+            white_name=body.get("white_name") or None,
+            comments=body.get("comments"),
+            nags=body.get("nags"),
+            include_comments=True,
+        )
 
     async def _handle_game_export_pgn(self, request: web.Request) -> web.Response:
         body = await _read_json(request, allow_empty=True)
@@ -624,8 +818,8 @@ class ArenaServer:
         if not isinstance(raw_board, list) or len(raw_board) != 32:
             return web.json_response({"valid": False, "error": "board must be length 32"}, status=400)
         turn = _turn_int(body.get("turn", "black"))
-        rev = max(0, int(body.get("reversible_plies") or 0))
         try:
+            rev = max(0, int(body.get("reversible_plies") or 0))
             board = tuple(int(x) for x in raw_board)
             st = State(board=board, turn=turn, reversible_plies=rev, ply=0)
             fen = format_position(st)
@@ -633,13 +827,21 @@ class ArenaServer:
             counts = piece_counts(st)
             has_black = (counts["black_men"] + counts["black_kings"]) > 0
             has_red = (counts["red_men"] + counts["red_kings"]) > 0
-            valid = has_black and has_red
-            err = "" if valid else "Both sides need at least 1 piece"
+            if not (has_black and has_red):
+                valid = False
+                err = "Both sides need at least 1 piece"
+            elif len(moves) == 0:
+                valid = False
+                err = "Side to move has no legal moves"
+            else:
+                valid = True
+                err = ""
             return web.json_response(
                 {
                     "valid": valid,
                     "error": err,
                     "fen": fen,
+                    "reversible_plies": st.reversible_plies,
                     "legal_count": len(moves),
                     "piece_counts": counts,
                 }
@@ -652,47 +854,94 @@ class ArenaServer:
     # ------------------------------------------------------------------
     async def _handle_analysis_start(self, request: web.Request) -> web.Response:
         body = await _read_json(request)
-        slot_num = int(body.get("slot") or 1)
+        try:
+            slot_num = int(body.get("slot") or 1)
+            multipv = max(1, min(6, int(body.get("multipv") or 1)))
+        except (TypeError, ValueError):
+            return web.json_response({"error": "slot and multipv must be integers"}, status=400)
         if slot_num not in (1, 2):
             return web.json_response({"error": "slot must be 1 or 2"}, status=400)
         engine_id = str(body.get("engine_id") or "").strip()
         if not engine_id:
             return web.json_response({"error": "engine_id is required"}, status=400)
-        multipv = max(1, min(6, int(body.get("multipv") or 1)))
         rules_profile = str(body.get("rules_profile") or self.game.rules_profile)
         fen = (body.get("fen") or "").strip()
-        st = parse_position(fen) if fen else self.game.current
+        raw_ply = body.get("ply")
+
+        history: list[Move] = []
+        start_st: State | None = None
+        if not fen:
+            with self.game.lock:
+                st = self.game.current
+                history = list(self.game.moves)
+                start_st = self.game.start_state
+        else:
+            try:
+                parsed_st = parse_pdn_fen(fen)
+            except (PdnError, ValueError) as exc:
+                return web.json_response({"error": f"Invalid FEN: {exc}"}, status=400)
+            st = parsed_st
+            with self.game.lock:
+                matched_idx: int | None = None
+                if raw_ply is not None:
+                    try:
+                        ply_idx = int(raw_ply)
+                        if 0 <= ply_idx < len(self.game.states):
+                            cand = self.game.states[ply_idx]
+                            if cand.board == parsed_st.board and cand.turn == parsed_st.turn:
+                                matched_idx = ply_idx
+                    except (TypeError, ValueError):
+                        matched_idx = None
+                if matched_idx is None:
+                    for idx in range(len(self.game.states) - 1, -1, -1):
+                        cand = self.game.states[idx]
+                        if cand.board == parsed_st.board and cand.turn == parsed_st.turn:
+                            matched_idx = idx
+                            break
+                if matched_idx is not None:
+                    st = self.game.states[matched_idx]
+                    history = list(self.game.moves[:matched_idx])
+                    start_st = self.game.start_state
+
         slot_name = f"engine{slot_num}"
 
         with self._analysis_lock:
+            self._analysis_gen[slot_num] = self._analysis_gen.get(slot_num, 0) + 1
+            req_gen = self._analysis_gen[slot_num]
             self._analysis_states[slot_num] = st
 
         def _on_info(info: EngineInfo) -> None:
+            with self._analysis_lock:
+                if self._analysis_gen.get(slot_num) != req_gen:
+                    return
             cp, score_text = _format_score_text(info)
             eval_fm = (
                 cp
                 if (cp is not None and st.turn == BLACK)
                 else (-cp if cp is not None else None)
             )
+            score_text_fm = _format_score_text_first_mover(info, st.turn)
             pv_first_path: list[int] | None = None
             if info.pv_moves:
                 try:
                     mv = resolve_move_by_notation(st, info.pv_moves[0])
                     if mv is not None:
                         pv_first_path = list(mv.path)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Failed resolving PV first move %r: %s", info.pv_moves[0], exc)
             self._broadcast_threadsafe(
                 {
                     "type": "analysis_info",
                     "slot": slot_num,
                     "engine_id": engine_id,
+                    "turn": _turn_str(st.turn),
                     "depth": info.depth,
                     "seldepth": info.seldepth,
                     "multipv": info.multipv or 1,
                     "score_cp": cp,
                     "eval_first_mover_cp": eval_fm,
                     "score_text": score_text,
+                    "score_text_first_mover": score_text_fm,
                     "nodes": info.nodes,
                     "nps": info.nps,
                     "time_ms": info.time_ms,
@@ -703,25 +952,37 @@ class ArenaServer:
 
         def _start_sync() -> None:
             self.engine_manager.load_slot(slot_name, engine_id)
+            with self._analysis_lock:
+                if self._analysis_gen.get(slot_num) != req_gen:
+                    return
             self.engine_manager.start_analysis(
                 slot_name,
                 st,
-                [],
+                history,
                 multipv=multipv,
                 on_info=_on_info,
                 rules_profile=rules_profile,
+                start_state=start_st,
             )
 
         try:
             await asyncio.to_thread(_start_sync)
             return web.json_response({"started": True, "slot": slot_num, "engine_id": engine_id})
         except Exception as exc:
+            logger.warning("Failed starting analysis on slot %s (%s): %s", slot_num, engine_id, exc)
             return web.json_response({"error": str(exc)}, status=400)
 
     async def _handle_analysis_stop(self, request: web.Request) -> web.Response:
         body = await _read_json(request, allow_empty=True)
         slot = body.get("slot")
         slot_name = f"engine{int(slot)}" if slot in (1, 2, "1", "2") else None
+        with self._analysis_lock:
+            if slot in (1, 2, "1", "2"):
+                s_num = int(slot)
+                self._analysis_gen[s_num] = self._analysis_gen.get(s_num, 0) + 1
+            else:
+                for s_num in (1, 2):
+                    self._analysis_gen[s_num] = self._analysis_gen.get(s_num, 0) + 1
         await asyncio.to_thread(self.engine_manager.stop_analysis, slot_name)
         return web.json_response({"stopped": True, "slot": slot})
 
@@ -734,10 +995,7 @@ class ArenaServer:
             drv = self.engine_manager.get_slot(slot_name)
             if drv is None:
                 return False
-            try:
-                drv.set_option("Clear Hash", None)
-            except Exception:
-                drv.new_game(self.game.rules_profile)
+            drv.clear_hash()
             return True
 
         cleared = await asyncio.to_thread(_clear)
@@ -777,18 +1035,52 @@ class ArenaServer:
     async def _handle_engines_update(self, request: web.Request) -> web.Response:
         engine_id = request.match_info["engine_id"]
         body = await _read_json(request)
-        if "cwd" in body and "working_dir" not in body:
-            body["working_dir"] = body["cwd"]
-        if isinstance(body.get("command"), str):
-            args = body.get("args") or []
-            body["command"] = [body["command"]] + [str(a) for a in args]
+        prev_cfg = self.engine_manager.get_engine(engine_id)
+        if prev_cfg is None:
+            return web.json_response({"error": f"Unknown engine_id: {engine_id!r}"}, status=404)
+        patch = dict(body)
+        replace_opts = bool(patch.pop("replace_options", False))
+        if "cwd" in patch and "working_dir" not in patch:
+            patch["working_dir"] = patch["cwd"]
+        if isinstance(patch.get("command"), str):
+            args = patch.get("args") or []
+            patch["command"] = [patch["command"]] + [str(a) for a in args]
         try:
-            cfg = self.engine_manager.update_engine(engine_id, body)
-            return web.json_response({"engine": _engine_config_for_ui(cfg)})
+            try:
+                cfg = self.engine_manager.update_engine(
+                    engine_id, patch, replace_options=replace_opts
+                )
+            except TypeError:
+                if replace_opts and isinstance(patch.get("options"), dict):
+                    merged_dict = prev_cfg.to_dict()
+                    for k, v in patch.items():
+                        if k == "id":
+                            continue
+                        if k in ("adapter_kwargs", "env", "metadata") and isinstance(v, dict):
+                            sub = dict(merged_dict.get(k) or {})
+                            sub.update(v)
+                            merged_dict[k] = sub
+                        else:
+                            merged_dict[k] = v
+                    cfg = self.engine_manager.register_engine(merged_dict)
+                else:
+                    cfg = self.engine_manager.update_engine(engine_id, patch)
         except KeyError as exc:
             return web.json_response({"error": str(exc)}, status=404)
         except Exception as exc:
             return web.json_response({"error": str(exc)}, status=400)
+
+        prev_d = prev_cfg.to_dict()
+        new_d = cfg.to_dict()
+        structural_changed = any(prev_d.get(f) != new_d.get(f) for f in _STRUCTURAL_ENGINE_FIELDS)
+        if structural_changed:
+            await asyncio.to_thread(self.engine_manager.reload_slots_for_engine, engine_id)
+        elif "options" in patch and isinstance(patch["options"], dict):
+            await asyncio.to_thread(
+                self.engine_manager.apply_options_to_loaded_engine, engine_id, cfg.options
+            )
+
+        return web.json_response({"engine": _engine_config_for_ui(cfg)})
 
     async def _handle_engines_delete(self, request: web.Request) -> web.Response:
         engine_id = request.match_info["engine_id"]
@@ -855,11 +1147,15 @@ class ArenaServer:
 
     async def _handle_engines_console(self, request: web.Request) -> web.Response:
         engine_id = request.match_info["engine_id"]
-        limit = int(request.query.get("limit", "200"))
+        try:
+            limit = max(1, min(2000, int(request.query.get("limit", "200"))))
+        except ValueError:
+            limit = 200
         logs: list[dict[str, Any]] = []
         for slot, meta in self.engine_manager.slot_status().items():
-            if meta.get("engine_id") == engine_id:
+            if (meta.get("id") or meta.get("engine_id")) == engine_id:
                 logs.extend(self.engine_manager.debug_log(slot, limit=limit))
+        logs.sort(key=lambda e: (e.get("seq", -1), e.get("ts", 0.0)))
         return web.json_response({"engine_id": engine_id, "logs": logs[-limit:]})
 
     async def _handle_engines_raw(self, request: web.Request) -> web.Response:
@@ -870,25 +1166,34 @@ class ArenaServer:
             return web.json_response({"error": "command is required"}, status=400)
 
         def _send() -> list[str]:
-            # Reuse an active slot for this engine or load into console slot
+            # Reuse an active slot for this engine or load into a non-colliding console slot
+            slots = self.engine_manager.slot_status()
             target_slot = None
-            for slot, meta in self.engine_manager.slot_status().items():
-                if meta.get("engine_id") == engine_id:
+            for slot, meta in slots.items():
+                if (meta.get("id") or meta.get("engine_id")) == engine_id:
                     target_slot = slot
                     break
             if target_slot is None:
-                target_slot = "engine1"
+                target_slot = "engine1" if "engine1" not in slots else "console"
                 self.engine_manager.load_slot(target_slot, engine_id)
-            before = len(self.engine_manager.debug_log(target_slot, limit=500))
+            before_logs = self.engine_manager.debug_log(target_slot, limit=500)
+            has_seq = bool(before_logs) and ("seq" in before_logs[-1])
+            last_seq = int(before_logs[-1]["seq"]) if has_seq else -1
+            before_len = len(before_logs)
             self.engine_manager.send_raw(target_slot, cmd)
             time.sleep(0.08)
             after_logs = self.engine_manager.debug_log(target_slot, limit=500)
-            return [e["line"] for e in after_logs[before:] if e.get("direction") == "rx"]
+            if after_logs and "seq" in after_logs[-1]:
+                new_entries = [e for e in after_logs if int(e.get("seq", -1)) > last_seq]
+            else:
+                new_entries = after_logs[before_len:]
+            return [e["line"] for e in new_entries if e.get("direction") in ("in", "rx")]
 
         try:
             lines = await asyncio.to_thread(_send)
             return web.json_response({"ok": True, "lines": lines})
         except Exception as exc:
+            logger.warning("Raw command failed for %s: %s", engine_id, exc)
             return web.json_response({"error": str(exc)}, status=400)
 
     # ------------------------------------------------------------------
@@ -973,12 +1278,54 @@ class ArenaServer:
         ]
         return web.json_response({"files": files})
 
+    def _allowed_pgn_roots(self) -> list[Path]:
+        roots: list[Path] = [
+            self.saved_games_dir.resolve(),
+            self.tournaments_dir.resolve(),
+            (APP_ROOT / "data" / "saved_games").resolve(),
+            (APP_ROOT / "pgn").resolve(),
+        ]
+        env_pgn = os.environ.get("MAKHOS_PGN_DIRS", "").strip()
+        if env_pgn:
+            for item in env_pgn.split(os.pathsep):
+                if item.strip():
+                    try:
+                        roots.append(Path(item.strip()).resolve())
+                    except OSError as exc:
+                        logger.debug("Skipping invalid MAKHOS_PGN_DIRS entry %r: %s", item, exc)
+        extra_dirs = [self.saved_games_dir, self.tournaments_dir]
+        for entry in discover_local_pgn_files(extra_dirs=extra_dirs):
+            try:
+                roots.append(Path(entry["path"]).resolve().parent)
+            except OSError as exc:
+                logger.debug("Skipping unresolvable PGN entry %r: %s", entry.get("path"), exc)
+        deduped: list[Path] = []
+        seen: set[str] = set()
+        for r in roots:
+            key = str(r).lower()
+            if key not in seen:
+                seen.add(key)
+                deduped.append(r)
+        return deduped
+
     async def _handle_pgn_load_local(self, request: web.Request) -> web.Response:
         body = await _read_json(request)
         raw_path = str(body.get("path") or "").strip()
         if not raw_path:
             return web.json_response({"error": "path is required"}, status=400)
-        p = Path(raw_path)
+        try:
+            p = Path(raw_path).resolve()
+        except (OSError, ValueError) as exc:
+            return web.json_response({"error": f"Invalid path: {exc}"}, status=400)
+
+        allowed_roots = self._allowed_pgn_roots()
+        if not any(p.is_relative_to(root) for root in allowed_roots):
+            logger.warning("Blocked local PGN load outside allowed directories: %s", p)
+            return web.json_response(
+                {"error": "Access denied: path is outside allowed PGN directories"},
+                status=403,
+            )
+
         if not p.is_file() or p.suffix.lower() not in (".pgn", ".pdn", ".txt"):
             return web.json_response({"error": f"PGN file not found: {raw_path}"}, status=404)
         try:
@@ -993,9 +1340,14 @@ class ArenaServer:
     async def _handle_pgn_open(self, request: web.Request) -> web.Response:
         body = await _read_json(request)
         pgn_text = str(body.get("pgn") or "")
-        index = int(body.get("index") or 0)
+        try:
+            index = int(body.get("index") or 0)
+        except (TypeError, ValueError):
+            return web.json_response({"error": "index must be an integer"}, status=400)
         try:
             game = await asyncio.to_thread(parse_pdn_game_at, pgn_text, index)
+            self._bump_game_gen()
+            await asyncio.to_thread(self._stop_play_slots_sync)
             self.game.load_pdn_game(game)
             return web.json_response(self.game.to_payload())
         except Exception as exc:
@@ -1057,6 +1409,8 @@ class ArenaServer:
                 drv.close()
 
             eval_map = {r.ply: r.eval_black_cp for r in review.plies}
+            self._bump_game_gen()
+            self._stop_play_slots_sync()
             self.game.load_pdn_game(review.annotated_game, evals=eval_map)
             payload = self.game.to_payload()
             bs = review.black_summary
@@ -1163,7 +1517,27 @@ class ArenaServer:
     async def _handle_tournaments_stop(self, request: web.Request) -> web.Response:
         tid = request.match_info["tid"]
         try:
-            await asyncio.to_thread(self.tournament_runner.stop)
+            self.tournament_runner.get_tournament(tid)
+        except KeyError as exc:
+            return web.json_response({"error": str(exc)}, status=404)
+
+        def _stop_if_matching() -> None:
+            runner = self.tournament_runner
+            lock = getattr(runner, "_lock", None)
+            if lock is not None:
+                with lock:
+                    is_active = getattr(runner, "_active_tid", None) == tid
+            else:
+                is_active = getattr(runner, "_active_tid", None) == tid
+            if not is_active:
+                return
+            try:
+                runner.stop(tid=tid)
+            except TypeError:
+                runner.stop()
+
+        await asyncio.to_thread(_stop_if_matching)
+        try:
             detail = self.tournament_runner.get_tournament(tid)
             return web.json_response(_normalize_tournament_payload(detail))
         except KeyError as exc:
@@ -1211,7 +1585,16 @@ async def _read_json(request: web.Request, *, allow_empty: bool = False) -> dict
         if allow_empty:
             return {}
         return {}
-    data = json.loads(raw)
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise web.HTTPBadRequest(
+            text=json.dumps({"error": "Invalid JSON"}),
+            content_type="application/json",
+        ) from exc
     if not isinstance(data, dict):
-        return {}
+        raise web.HTTPBadRequest(
+            text=json.dumps({"error": "JSON body must be an object"}),
+            content_type="application/json",
+        )
     return data

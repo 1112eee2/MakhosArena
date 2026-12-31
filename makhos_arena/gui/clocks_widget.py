@@ -1,4 +1,3 @@
-# D:\MakhosArena\makhos_arena\gui\clocks_widget.py
 """Authentic Arena 3.5.1 Dual Digital LCD Clocks & Player Banner (`Uhren2xPanel`).
 
 Features:
@@ -16,7 +15,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import QPoint, QPointF, Qt, Signal
+from PySide6.QtCore import QPointF, Qt, Signal
 from PySide6.QtGui import (
     QActionGroup,
     QColor,
@@ -122,9 +121,8 @@ class LcdClockBox(QFrame):
         self._active = False
         self._low = False
         self._paused = False
-        self.setMinimumSize(94, 58)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.setFixedHeight(60)
+        self.setMinimumSize(94, 60)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(6, 3, 6, 3)
@@ -256,12 +254,13 @@ class ClocksBannerWidget(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("arenaBevelPanel")
-        self.setFixedHeight(104)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setMinimumHeight(104)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
 
         self._theme = get_theme("arena_warm")
         self._settings_snapshot: dict[str, Any] = {}
         self._clock_state: dict[str, Any] = {
+            "mode": "movetime",
             "black_ms": 60_000,
             "red_ms": 60_000,
             "black_move_ms": 0,
@@ -297,7 +296,7 @@ class ClocksBannerWidget(QFrame):
         black_top.addWidget(self.black_clock, 1)
 
         self.black_banner = QFrame(self)
-        self.black_banner.setFixedHeight(26)
+        self.black_banner.setMinimumHeight(26)
         b_ban_lay = QHBoxLayout(self.black_banner)
         b_ban_lay.setContentsMargins(6, 1, 6, 1)
         b_ban_lay.setSpacing(4)
@@ -332,7 +331,7 @@ class ClocksBannerWidget(QFrame):
         red_top.addWidget(self.red_badge)
 
         self.red_banner = QFrame(self)
-        self.red_banner.setFixedHeight(26)
+        self.red_banner.setMinimumHeight(26)
         r_ban_lay = QHBoxLayout(self.red_banner)
         r_ban_lay.setContentsMargins(6, 1, 6, 1)
         r_ban_lay.setSpacing(4)
@@ -394,9 +393,14 @@ class ClocksBannerWidget(QFrame):
 
         b_active = active == "black"
         r_active = active == "red"
+        is_fischer = str(st.get("mode") or "movetime").lower() == "fischer"
 
-        self.black_clock.set_times(b_ms, b_mv, active=b_active, paused=paused, low=(0 < b_ms < 15_000))
-        self.red_clock.set_times(r_ms, r_mv, active=r_active, paused=paused, low=(0 < r_ms < 15_000))
+        self.black_clock.set_times(
+            b_ms, b_mv, active=b_active, paused=paused, low=(is_fischer and 0 < b_ms < 15_000)
+        )
+        self.red_clock.set_times(
+            r_ms, r_mv, active=r_active, paused=paused, low=(is_fischer and 0 < r_ms < 15_000)
+        )
         self.black_badge.set_active(b_active and not paused)
         self.red_badge.set_active(r_active and not paused)
 

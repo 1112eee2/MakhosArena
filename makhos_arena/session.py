@@ -16,11 +16,7 @@ from typing import Any
 
 from .core import (
     BLACK,
-    BLACK_KING,
-    BLACK_MAN,
     RED,
-    RED_KING,
-    RED_MAN,
     Move,
     State,
     apply_move,
@@ -28,7 +24,6 @@ from .core import (
     initial_state,
     legal_moves,
     outcome,
-    parse_position,
     piece_counts,
     resolve_move_by_notation,
     resolve_move_by_path,
@@ -38,7 +33,9 @@ from .engines import EngineInfo
 from .pdn import (
     PdnGame,
     build_pdn_game,
+    format_move_annotation,
     format_pdn_game,
+    parse_pdn_fen,
     parse_pdn_game_at,
 )
 
@@ -180,24 +177,54 @@ class LiveGameSession:
         with self.lock:
             return self.jump_to_ply(self.view_ply + int(delta))
 
-    def set_position_fen(
+    def set_position_state(
         self,
-        fen: str,
+        state: State,
         *,
         rules_profile: str | None = None,
         black_name: str | None = None,
         white_name: str | None = None,
     ) -> State:
-        """Reset session to an explicit FEN position."""
-        st = parse_position(fen)
+        """Reset session to an explicit ``core.State`` (preserving ``reversible_plies``)."""
+        rebased = State(
+            state.board,
+            state.turn,
+            reversible_plies=state.reversible_plies,
+            ply=0,
+        )
         with self.lock:
             self.reset(
                 rules_profile=rules_profile or self.rules_profile,
-                start_state=st,
+                start_state=rebased,
                 black_name=black_name if black_name is not None else self.black_name,
                 white_name=white_name if white_name is not None else self.white_name,
             )
-            return st
+            return rebased
+
+    def set_position_fen(
+        self,
+        fen: str,
+        *,
+        rules_profile: str | None = None,
+        reversible_plies: int | None = None,
+        black_name: str | None = None,
+        white_name: str | None = None,
+    ) -> State:
+        """Reset session to an explicit Freed or standard PDN FEN position."""
+        st = parse_pdn_fen(fen)
+        if reversible_plies is not None:
+            st = State(
+                st.board,
+                st.turn,
+                reversible_plies=max(0, int(reversible_plies)),
+                ply=0,
+            )
+        return self.set_position_state(
+            st,
+            rules_profile=rules_profile,
+            black_name=black_name,
+            white_name=white_name,
+        )
 
     def apply(
         self,
@@ -210,6 +237,7 @@ class LiveGameSession:
         nag: str = "",
         diagram: bool = False,
         truncate_at_view: bool = False,
+        check_terminal: bool = True,
     ) -> State:
         with self.lock:
             if truncate_at_view and self.view_ply < len(self.moves):
@@ -217,6 +245,14 @@ class LiveGameSession:
             if self.forced_result is not None:
                 raise ValueError("Game is already finished")
             cur = self.current
+            if check_terminal:
+                st_out = outcome(
+                    cur,
+                    repetition_count=self.repetition_counts[cur.position_key],
+                    rules=self.rules,
+                )
+                if st_out.terminal:
+                    raise ValueError(f"Game is already finished ({st_out.reason})")
             nxt = apply_move(cur, mv, validate=True)
             self.moves.append(mv)
             self.move_meta.append(
@@ -325,7 +361,13 @@ class LiveGameSession:
             target = self.view_ply if ply is None else max(0, min(int(ply), len(self.moves)))
             if target <= 0:
                 return
-            new_start = self.states[target]
+            raw_start = self.states[target]
+            new_start = State(
+                raw_start.board,
+                raw_start.turn,
+                reversible_plies=raw_start.reversible_plies,
+                ply=0,
+            )
             remaining_moves = list(self.moves[target:])
             remaining_meta = list(self.move_meta[target:])
             forced_res = self.forced_result
@@ -346,6 +388,7 @@ class LiveGameSession:
                     comment=meta.get("comment") or "",
                     nag=meta.get("nag") or "",
                     diagram=bool(meta.get("diagram", False)),
+                    check_terminal=False,
                 )
             self.forced_result = forced_res
             self.forced_reason = forced_rsn
@@ -461,15 +504,16 @@ class LiveGameSession:
             for idx, pm in enumerate(pdn_game.moves, start=1):
                 ann = pm.annotation or {}
                 ev = evals.get(idx) if evals and idx in evals else ann.get("cp")
-                t_ms = ann.get("t")
-                d_val = ann.get("d")
+                t_ms = ann.get("time_ms")
+                d_val = ann.get("depth")
                 self.apply(
                     pm.move,
-                    eval_cp=int(ev) if ev is not None else None,
+                    eval_cp=int(round(ev)) if ev is not None else None,
                     depth=int(d_val) if d_val is not None else None,
-                    time_ms=int(t_ms) if t_ms is not None else None,
+                    time_ms=int(round(t_ms)) if t_ms is not None else None,
                     comment=pm.comment or "",
                     nag=pm.nag or "",
+                    check_terminal=False,
                 )
             if pdn_game.result in ("1-0", "0-1", "1/2-1/2"):
                 st_out = outcome(
@@ -498,7 +542,28 @@ class LiveGameSession:
         with self.lock:
             b_name = str(black_name or self.black_name or "Black")
             w_name = str(white_name or self.white_name or "White")
-            comm = comments if comments is not None else [m.get("comment") or "" for m in self.move_meta]
+            if comments is not None:
+                comm = list(comments)
+            else:
+                comm = []
+                for m in self.move_meta:
+                    raw_c = str(m.get("comment") or "").strip()
+                    if raw_c:
+                        comm.append(raw_c)
+                    elif (
+                        m.get("eval_cp") is not None
+                        or m.get("depth") is not None
+                        or m.get("time_ms") is not None
+                    ):
+                        comm.append(
+                            format_move_annotation(
+                                cp=m.get("eval_cp"),
+                                depth=m.get("depth"),
+                                time_ms=m.get("time_ms"),
+                            )
+                        )
+                    else:
+                        comm.append("")
             ng = nags if nags is not None else [m.get("nag") or "" for m in self.move_meta]
             payload = self.to_payload()
             tags = dict(self.tags)
@@ -508,8 +573,10 @@ class LiveGameSession:
             tags["Black"] = b_name
             tags["White"] = w_name
             tags["Result"] = payload["result"]
-            if payload["reason"]:
+            if payload["reason"] and payload["reason"] != "ongoing":
                 tags["Termination"] = payload["reason"]
+            else:
+                tags.pop("Termination", None)
             game = build_pdn_game(
                 list(self.moves),
                 tags=tags,
@@ -525,14 +592,20 @@ class LiveGameSession:
         """Plain numbered move list (Arena 'Export to Clipboard -> Notation')."""
         with self.lock:
             tokens: list[str] = []
-            for idx, m in enumerate(self.move_meta):
-                ply = idx + 1
-                if ply % 2 == 1:
-                    tokens.append(f"{(ply + 1) // 2}.")
-                tok = m["notation"]
-                if m.get("nag"):
-                    tok += m["nag"]
-                tokens.append(tok)
+            move_number = 1
+            first_ply = True
+            for m in self.move_meta:
+                tok = m["notation"] + (m.get("nag") or "")
+                if m["player"] == "black":
+                    tokens.append(f"{move_number}.")
+                    tokens.append(tok)
+                    first_ply = False
+                else:
+                    if first_ply:
+                        tokens.append(f"{move_number}...")
+                        first_ply = False
+                    tokens.append(tok)
+                    move_number += 1
             payload = self.to_payload()
             tokens.append(payload["result"])
             return " ".join(tokens)
@@ -619,6 +692,8 @@ class LiveGameSession:
         black_name: str | None = None,
         white_name: str | None = None,
         tags: dict[str, str] | None = None,
+        rules_profile: str | None = None,
+        result: str | None = None,
     ) -> None:
         with self.lock:
             if black_name is not None:
@@ -627,6 +702,22 @@ class LiveGameSession:
                 self.white_name = str(white_name).strip() or "Red"
             if tags is not None:
                 self.tags.update({str(k): str(v) for k, v in tags.items()})
+            eff_rules = rules_profile or (tags.get("RulesProfile") if tags else None)
+            if eff_rules and str(eff_rules).strip().lower() in ("project", "invincible2", "tca2025"):
+                rp = str(eff_rules).strip().lower()
+                self.rules_profile = rp
+                self.rules = rules_for_profile(rp)
+                self.tags["RulesProfile"] = rp
+            eff_result = result if result is not None else (tags.get("Result") if tags else None)
+            if eff_result is not None:
+                res = str(eff_result).strip()
+                if res in ("1-0", "0-1", "1/2-1/2"):
+                    self.forced_result = res
+                    if not self.forced_reason:
+                        self.forced_reason = "recorded"
+                elif res == "*":
+                    self.forced_result = None
+                    self.forced_reason = ""
 
     def to_payload(self) -> dict[str, Any]:
         with self.lock:

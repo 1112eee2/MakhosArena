@@ -43,12 +43,8 @@ from ...pdn import (
     summarize_pdn_match,
 )
 from ...stats import GameOutcome, compute_crosstable, compute_match_stats
-from ..i18n import get_language, tr
+from ..i18n import bi, tr
 from ..theme import get_theme
-
-
-def _bi(en: str, th: str) -> str:
-    return th if get_language() == "th" else en
 
 
 class _NumericItem(QTableWidgetItem):
@@ -80,7 +76,7 @@ class _RawPdnPopup(QDialog):
         lay.addWidget(ed, 1)
 
         row = QHBoxLayout()
-        btn_copy = QPushButton(_bi("Copy PDN", "คัดลอก PDN"), self)
+        btn_copy = QPushButton(bi("Copy PDN", "คัดลอก PDN"), self)
         btn_copy.clicked.connect(lambda: QApplication.clipboard().setText(text) if QApplication.clipboard() else None)
         btn_close = QPushButton(tr("btn_close"), self)
         btn_close.clicked.connect(self.accept)
@@ -100,7 +96,7 @@ class _EloStatPopup(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle(_bi(f"ELOStat / Match Stats — {file_label}", f"สถิติและค่า Elo — {file_label}"))
+        self.setWindowTitle(bi(f"ELOStat / Match Stats — {file_label}", f"สถิติและค่า Elo — {file_label}"))
         self.resize(700, 420)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(8, 8, 8, 8)
@@ -216,10 +212,10 @@ class PdnBrowserDialog(QDialog):
 
         # File header bar
         top_row = QHBoxLayout()
-        self.lbl_file = QLabel(_bi("No file opened", "ยังไม่ได้เปิดไฟล์"), self)
-        self.btn_open = QPushButton(_bi("Open PDN/PGN...", "เปิดไฟล์ PDN/PGN..."), self)
+        self.lbl_file = QLabel(bi("No file opened", "ยังไม่ได้เปิดไฟล์"), self)
+        self.btn_open = QPushButton(bi("Open PDN/PGN...", "เปิดไฟล์ PDN/PGN..."), self)
         self.btn_open.clicked.connect(self._browse_open_file)
-        self.btn_reload = QPushButton(_bi("Reload", "โหลดใหม่"), self)
+        self.btn_reload = QPushButton(bi("Reload", "โหลดใหม่"), self)
         self.btn_reload.clicked.connect(self._reload_from_disk)
         top_row.addWidget(self.lbl_file, 1)
         top_row.addWidget(self.btn_open)
@@ -231,12 +227,12 @@ class PdnBrowserDialog(QDialog):
         self.table.setHorizontalHeaderLabels(
             [
                 "No",
-                _bi("Black", "ดำ (Black)"),
-                _bi("Red", "แดง (Red)"),
-                _bi("Result", "ผล"),
-                _bi("Date", "วันที่"),
-                _bi("Event", "รายการ"),
-                _bi("Plies", "จำนวนตา"),
+                bi("Black", "ดำ (Black)"),
+                bi("Red", "แดง (Red)"),
+                bi("Result", "ผล"),
+                bi("Date", "วันที่"),
+                bi("Event", "รายการ"),
+                bi("Plies", "จำนวนตา"),
             ]
         )
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -264,16 +260,16 @@ class PdnBrowserDialog(QDialog):
         # Quick Search & Filter bar
         search_row = QHBoxLayout()
         search_row.setSpacing(6)
-        search_row.addWidget(QLabel(_bi("Search:", "ค้นหา:"), self))
+        search_row.addWidget(QLabel(bi("Search:", "ค้นหา:"), self))
         self.ed_search = QLineEdit(self)
-        self.ed_search.setPlaceholderText(_bi("Player, event, result...", "ชื่อผู้เล่น, รายการ, ผล..."))
+        self.ed_search.setPlaceholderText(bi("Player, event, result...", "ชื่อผู้เล่น, รายการ, ผล..."))
         self.ed_search.returnPressed.connect(self._apply_filter)
         search_row.addWidget(self.ed_search, 1)
 
         self._scope_group = QButtonGroup(self)
-        self.rb_black = QRadioButton(_bi("Black", "ดำ"), self)
-        self.rb_red = QRadioButton(_bi("Red", "แดง"), self)
-        self.rb_both = QRadioButton(_bi("Both", "ทั้งคู่"), self)
+        self.rb_black = QRadioButton(bi("Black", "ดำ"), self)
+        self.rb_red = QRadioButton(bi("Red", "แดง"), self)
+        self.rb_both = QRadioButton(bi("Both", "ทั้งคู่"), self)
         self.rb_both.setChecked(True)
         self._scope_group.addButton(self.rb_black)
         self._scope_group.addButton(self.rb_red)
@@ -282,9 +278,9 @@ class PdnBrowserDialog(QDialog):
         search_row.addWidget(self.rb_red)
         search_row.addWidget(self.rb_both)
 
-        self.btn_filter = QPushButton(_bi("Filter", "กรอง"), self)
+        self.btn_filter = QPushButton(bi("Filter", "กรอง"), self)
         self.btn_filter.clicked.connect(self._apply_filter)
-        self.btn_clear_filter = QPushButton(_bi("Clear", "ล้าง"), self)
+        self.btn_clear_filter = QPushButton(bi("Clear", "ล้าง"), self)
         self.btn_clear_filter.clicked.connect(self._clear_filter)
         self.lbl_count = QLabel("0 / 0", self)
         search_row.addWidget(self.btn_filter)
@@ -294,14 +290,14 @@ class PdnBrowserDialog(QDialog):
 
         # Bottom action buttons
         act_row = QHBoxLayout()
-        self.btn_load = QPushButton(_bi("Load Game", "โหลดเกมนี้"), self)
+        self.btn_load = QPushButton(bi("Load Game", "โหลดเกมนี้"), self)
         self.btn_load.setProperty("accent", True)
         self.btn_load.clicked.connect(self._load_selected_game)
 
-        self.btn_raw = QPushButton(_bi("View Raw PDN", "ดูข้อความ PDN"), self)
+        self.btn_raw = QPushButton(bi("View Raw PDN", "ดูข้อความ PDN"), self)
         self.btn_raw.clicked.connect(self._view_selected_raw_pdn)
 
-        self.btn_elostat = QPushButton(_bi("ELOStat / Match Stats", "สถิติ / ELOStat"), self)
+        self.btn_elostat = QPushButton(bi("ELOStat / Match Stats", "สถิติ / ELOStat"), self)
         self.btn_elostat.clicked.connect(self._open_elostat)
 
         self.btn_close = QPushButton(tr("btn_close"), self)
@@ -323,7 +319,7 @@ class PdnBrowserDialog(QDialog):
     def _browse_open_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self,
-            _bi("Open PDN / PGN Database", "เปิดไฟล์ฐานข้อมูล PDN / PGN"),
+            bi("Open PDN / PGN Database", "เปิดไฟล์ฐานข้อมูล PDN / PGN"),
             str(self._file_path.parent) if self._file_path else "",
             "PDN / PGN Files (*.pdn *.pgn);;All Files (*)",
         )
@@ -339,7 +335,7 @@ class PdnBrowserDialog(QDialog):
             text = p.read_text(encoding="utf-8", errors="replace")
             entries = index_pdn_games(text)
         except Exception as exc:
-            QMessageBox.critical(self, _bi("Parse Error", "อ่านไฟล์ไม่สำเร็จ"), str(exc))
+            QMessageBox.critical(self, bi("Parse Error", "อ่านไฟล์ไม่สำเร็จ"), str(exc))
             return
         self._file_path = p
         self._raw_text = text
@@ -417,7 +413,7 @@ class PdnBrowserDialog(QDialog):
             self.controller.open_pdn_file(self._file_path, index=idx)
             self.accept()
         except Exception as exc:
-            QMessageBox.critical(self, _bi("Load Game Failed", "โหลดเกมไม่สำเร็จ"), str(exc))
+            QMessageBox.critical(self, bi("Load Game Failed", "โหลดเกมไม่สำเร็จ"), str(exc))
 
     def _view_selected_raw_pdn(self) -> None:
         try:
@@ -450,7 +446,7 @@ class PdnBrowserDialog(QDialog):
             QMessageBox.information(
                 self,
                 tr("dlg_pgn_list"),
-                _bi("Open a PDN/PGN file with at least 1 game first.", "กรุณาเปิดไฟล์ PDN/PGN ที่มีเกมอย่างน้อย 1 เกม"),
+                bi("Open a PDN/PGN file with at least 1 game first.", "กรุณาเปิดไฟล์ PDN/PGN ที่มีเกมอย่างน้อย 1 เกม"),
             )
             return
         label = self._file_path.name if self._file_path else "Database"
@@ -462,17 +458,17 @@ class PdnBrowserDialog(QDialog):
         if item is not None:
             self.table.selectRow(item.row())
         menu = QMenu(self)
-        act_load = QAction(_bi("Load game", "โหลดเกมนี้"), menu)
+        act_load = QAction(bi("Load game", "โหลดเกมนี้"), menu)
         act_load.triggered.connect(self._load_selected_game)
-        act_text = QAction(_bi("Show game text", "แสดงข้อความ PDN"), menu)
+        act_text = QAction(bi("Show game text", "แสดงข้อความ PDN"), menu)
         act_text.triggered.connect(self._view_selected_raw_pdn)
-        act_copy = QAction(_bi("Copy PDN", "คัดลอก PDN"), menu)
+        act_copy = QAction(bi("Copy PDN", "คัดลอก PDN"), menu)
         act_copy.triggered.connect(self._copy_selected_pdn)
         menu.addAction(act_load)
         menu.addAction(act_text)
         menu.addAction(act_copy)
         menu.addSeparator()
-        act_reload = QAction(_bi("Reload from disk", "โหลดไฟล์ใหม่จากดิสก์"), menu)
+        act_reload = QAction(bi("Reload from disk", "โหลดไฟล์ใหม่จากดิสก์"), menu)
         act_reload.triggered.connect(self._reload_from_disk)
         menu.addAction(act_reload)
         menu.exec(self.table.viewport().mapToGlobal(pos))
@@ -495,7 +491,7 @@ class AutoAnalysisDialog(QDialog):
         root.setContentsMargins(8, 8, 8, 8)
         root.setSpacing(8)
 
-        cfg_box = QGroupBox(_bi("Analysis Configuration", "ตั้งค่าการวิเคราะห์เกม"), self)
+        cfg_box = QGroupBox(bi("Analysis Configuration", "ตั้งค่าการวิเคราะห์เกม"), self)
         form = QFormLayout(cfg_box)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
 
@@ -511,30 +507,30 @@ class AutoAnalysisDialog(QDialog):
         self.sp_movetime.setValue(120)
         self.sp_movetime.setSuffix(" ms")
 
-        form.addRow(_bi("Engine:", "เอนจิน:"), self.cb_engine)
-        form.addRow(_bi("Time per Move:", "เวลาต่อตาเดิน:"), self.sp_movetime)
+        form.addRow(bi("Engine:", "เอนจิน:"), self.cb_engine)
+        form.addRow(bi("Time per Move:", "เวลาต่อตาเดิน:"), self.sp_movetime)
         root.addWidget(cfg_box)
 
         # Progress
-        prog_box = QGroupBox(_bi("Progress", "ความคืบหน้า"), self)
+        prog_box = QGroupBox(bi("Progress", "ความคืบหน้า"), self)
         prog_lay = QVBoxLayout(prog_box)
         self.progress_bar = QProgressBar(prog_box)
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
-        self.lbl_status = QLabel(_bi("Ready to analyze current game.", "พร้อมวิเคราะห์เกมปัจจุบัน"), prog_box)
+        self.lbl_status = QLabel(bi("Ready to analyze current game.", "พร้อมวิเคราะห์เกมปัจจุบัน"), prog_box)
         prog_lay.addWidget(self.progress_bar)
         prog_lay.addWidget(self.lbl_status)
         root.addWidget(prog_box)
 
         # Review Summary
-        sum_box = QGroupBox(_bi("Game Review Summary (ACPL / Accuracy / Blunders)", "สรุปผลการวิเคราะห์"), self)
+        sum_box = QGroupBox(bi("Game Review Summary (ACPL / Accuracy / Blunders)", "สรุปผลการวิเคราะห์"), self)
         sum_lay = QVBoxLayout(sum_box)
         self.txt_summary = QPlainTextEdit(sum_box)
         self.txt_summary.setReadOnly(True)
         t = get_theme(self.controller.get_settings().theme)
         self.txt_summary.setStyleSheet(f"font-family: {t.mono_font}; font-size: 8.5pt;")
         self.txt_summary.setPlaceholderText(
-            _bi(
+            bi(
                 "ACPL, Accuracy %, Blunders, Mistakes, and Inaccuracies will appear here.",
                 "ค่า ACPL, ความแม่นยำ %, Blunders, Mistakes และ Inaccuracies จะแสดงที่นี่",
             )
@@ -544,7 +540,7 @@ class AutoAnalysisDialog(QDialog):
 
         # Buttons
         btn_row = QHBoxLayout()
-        self.btn_start = QPushButton(_bi("Start Auto-Analysis", "เริ่มวิเคราะห์เกม"), self)
+        self.btn_start = QPushButton(bi("Start Auto-Analysis", "เริ่มวิเคราะห์เกม"), self)
         self.btn_start.setProperty("accent", True)
         self.btn_start.clicked.connect(self._on_start)
         self.btn_close = QPushButton(tr("btn_close"), self)
@@ -562,40 +558,47 @@ class AutoAnalysisDialog(QDialog):
             QMessageBox.warning(
                 self,
                 tr("dlg_auto_analyze"),
-                _bi("No engine registered. Add or discover an engine (F11) first.", "ยังไม่มีเอนจิน กรุณาเพิ่มหรือค้นหาเอนจินก่อน (F11)"),
+                bi("No engine registered. Add or discover an engine (F11) first.", "ยังไม่มีเอนจิน กรุณาเพิ่มหรือค้นหาเอนจินก่อน (F11)"),
             )
             return
         if self.controller.session.total_plies <= 0:
             QMessageBox.information(
                 self,
                 tr("dlg_auto_analyze"),
-                _bi("Current game has no moves to analyze.", "เกมปัจจุบันยังไม่มีตาเดินให้วิเคราะห์"),
+                bi("Current game has no moves to analyze.", "เกมปัจจุบันยังไม่มีตาเดินให้วิเคราะห์"),
             )
             return
         self._running = True
         self.btn_start.setEnabled(False)
         self.progress_bar.setValue(0)
         self.txt_summary.clear()
-        self.lbl_status.setText(_bi("Analyzing game plies...", "กำลังวิเคราะห์ตาเดิน..."))
+        self.lbl_status.setText(bi("Analyzing game plies...", "กำลังวิเคราะห์ตาเดิน..."))
         self.controller.auto_annotate_current_game(eid, int(self.sp_movetime.value()))
 
     @Slot(dict)
     def _on_progress(self, payload: dict[str, Any]) -> None:
+        err = payload.get("error")
+        if err:
+            self._running = False
+            self.btn_start.setEnabled(True)
+            self.lbl_status.setText(bi(f"Failed: {err}", f"วิเคราะห์ไม่สำเร็จ: {err}"))
+            return
         ply = int(payload.get("ply") or 0)
         total = max(1, int(payload.get("total") or 1))
         done = bool(payload.get("done"))
         pct = min(100, int(round(100.0 * ply / total)))
         self.progress_bar.setValue(100 if done else pct)
         self.lbl_status.setText(
-            _bi(f"Completed {ply}/{total} plies.", f"วิเคราะห์เสร็จสิ้น {ply}/{total} ตาเดิน")
+            bi(f"Completed {ply}/{total} plies.", f"วิเคราะห์เสร็จสิ้น {ply}/{total} ตาเดิน")
             if done
-            else _bi(f"Analyzing ply {ply} / {total}...", f"กำลังวิเคราะห์ตาที่ {ply} / {total}...")
+            else bi(f"Analyzing ply {ply} / {total}...", f"กำลังวิเคราะห์ตาที่ {ply} / {total}...")
         )
         if done:
             self._running = False
             self.btn_start.setEnabled(True)
             review = payload.get("review") or {}
-            self._render_summary(review)
+            if review:
+                self._render_summary(review)
 
     def _render_summary(self, review: dict[str, Any]) -> None:
         b = review.get("black_summary") or {}
@@ -625,11 +628,19 @@ class AutoAnalysisDialog(QDialog):
             lines.append("Turning points (plies): " + ", ".join(str(x) for x in tp))
         self.txt_summary.setPlainText("\n".join(lines))
 
+    def _cancel_if_running(self) -> None:
+        if self._running:
+            self._running = False
+            if hasattr(self.controller, "cancel_auto_annotate"):
+                self.controller.cancel_auto_annotate()
+
     def closeEvent(self, event: Any) -> None:
+        self._cancel_if_running()
         self._disconnect_signals()
         super().closeEvent(event)
 
     def done(self, result: int) -> None:
+        self._cancel_if_running()
         self._disconnect_signals()
         super().done(result)
 

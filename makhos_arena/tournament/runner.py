@@ -21,6 +21,7 @@ from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+import logging
 from pathlib import Path
 import threading
 import time
@@ -30,9 +31,7 @@ import uuid
 from ..config import GlobalOverrides
 from ..core import (
     BLACK,
-    RED,
     Move,
-    State,
     apply_move,
     format_position,
     initial_state,
@@ -44,6 +43,7 @@ from ..core import (
 from ..engines.base import (
     EngineDriver,
     EngineError,
+    EngineInfo,
     EngineProcessError,
     EngineProtocolError,
     EngineTimeoutError,
@@ -62,6 +62,31 @@ from ..stats import (
     export_tournament_markdown,
 )
 from .store import TournamentStore
+
+logger = logging.getLogger(__name__)
+
+
+def _effective_stm_cp(info: EngineInfo) -> int | None:
+    """Normalize cp/mate/tb scores into an effective side-to-move centipawn value."""
+    if info.score_mate is not None:
+        return 10000 if int(info.score_mate) > 0 else -10000
+    if info.score_tb is not None:
+        tb = int(info.score_tb)
+        return 9000 if tb > 0 else (-9000 if tb < 0 else 0)
+    if info.score_cp is not None:
+        return int(info.score_cp)
+    return None
+
+
+def _with_game_indices(games: list[dict[str, Any]], *, offset: int = 0) -> list[dict[str, Any]]:
+    """Ensure every recent game record exposes ``index`` alongside ``round``."""
+    out: list[dict[str, Any]] = []
+    for pos, g in enumerate(games, start=offset + 1):
+        item = dict(g)
+        if "index" not in item:
+            item["index"] = item.get("round", pos)
+        out.append(item)
+    return out
 
 
 @dataclass
@@ -104,6 +129,18 @@ class SprtConfig:
     elo1: float = 10.0
     alpha: float = 0.05
     beta: float = 0.05
+
+    def __post_init__(self) -> None:
+        self.elo0 = float(self.elo0)
+        self.elo1 = float(self.elo1)
+        self.alpha = float(self.alpha)
+        self.beta = float(self.beta)
+        if not (0.0 < self.alpha < 1.0):
+            raise ValueError(f"SPRT alpha must be in (0, 1), got {self.alpha!r}")
+        if not (0.0 < self.beta < 1.0):
+            raise ValueError(f"SPRT beta must be in (0, 1), got {self.beta!r}")
+        if self.elo1 <= self.elo0:
+            raise ValueError(f"SPRT elo1 ({self.elo1!r}) must be > elo0 ({self.elo0!r})")
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -152,9 +189,10 @@ class TournamentSpec:
         fmt = str(data.get("format", "gauntlet")).lower().strip()
         if fmt not in ("match", "gauntlet", "round_robin", "sprt"):
             raise ValueError(f"Unsupported tournament format: {fmt!r}")
-        eids = [str(x) for x in (data.get("engine_ids") or []) if str(x).strip()]
+        raw_eids = [str(x).strip() for x in (data.get("engine_ids") or []) if str(x).strip()]
+        eids = list(dict.fromkeys(raw_eids))
         if len(eids) < 2:
-            raise ValueError("Tournament requires at least 2 engine_ids")
+            raise ValueError("Tournament requires at least 2 distinct engine_ids")
         anchor = str(data.get("anchor_engine_id") or "").strip() or eids[0]
         if anchor not in eids:
             eids.insert(0, anchor)
@@ -280,6 +318,13 @@ class _WorkerPool:
         self._all_drivers: list[EngineDriver] = []
         self._lock = threading.Lock()
 
+    def _prune_driver(self, drv: EngineDriver) -> None:
+        with self._lock:
+            try:
+                self._all_drivers.remove(drv)
+            except ValueError:
+                pass
+
     def get_driver(self, engine_id: str) -> EngineDriver:
         cache: dict[str, EngineDriver] = getattr(self._local, "drivers", None)
         if cache is None:
@@ -289,17 +334,26 @@ class _WorkerPool:
         if drv is not None and drv.is_running():
             return drv
         if drv is not None:
+            cache.pop(engine_id, None)
+            self._prune_driver(drv)
             try:
                 drv.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed to close dead worker driver %s: %s", engine_id, exc)
         drv = self._mgr.spawn_driver(
             engine_id,
             slot=f"tourn-{threading.get_ident() % 10000}",
             use_global_overrides=self._use_overrides,
             overrides=self._overrides,
         )
-        drv.start()
+        try:
+            drv.start()
+        except BaseException:
+            try:
+                drv.close()
+            except Exception as close_exc:
+                logger.warning("Failed to close worker driver %s after start failure: %s", engine_id, close_exc)
+            raise
         cache[engine_id] = drv
         with self._lock:
             self._all_drivers.append(drv)
@@ -309,10 +363,20 @@ class _WorkerPool:
         cache: dict[str, EngineDriver] | None = getattr(self._local, "drivers", None)
         if cache and engine_id in cache:
             drv = cache.pop(engine_id)
+            self._prune_driver(drv)
             try:
                 drv.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed to close worker driver %s on restart: %s", engine_id, exc)
+
+    def stop_all(self) -> None:
+        with self._lock:
+            drivers = list(self._all_drivers)
+        for drv in drivers:
+            try:
+                drv.stop_search()
+            except Exception as exc:
+                logger.warning("Failed to interrupt worker driver %s: %s", drv.engine_id, exc)
 
     def close_all(self) -> None:
         with self._lock:
@@ -321,8 +385,8 @@ class _WorkerPool:
         for drv in drivers:
             try:
                 drv.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Failed to close worker driver %s: %s", drv.engine_id, exc)
 
 
 class TournamentRunner:
@@ -343,6 +407,10 @@ class TournamentRunner:
 
         self._active_tid: str | None = None
         self._active_thread: threading.Thread | None = None
+        self._active_pool: _WorkerPool | None = None
+        self._active_meta: dict[str, Any] | None = None
+        self._active_summary: dict[str, Any] | None = None
+        self._active_games: list[dict[str, Any]] = []
         self._pause_event = threading.Event()
         self._pause_event.set()  # set = running, clear = paused
         self._stop_event = threading.Event()
@@ -394,6 +462,22 @@ class TournamentRunner:
         return self.store.list_tournaments()
 
     def get_tournament(self, tid: str) -> dict[str, Any]:
+        with self._lock:
+            if (
+                self._active_tid == tid
+                and self.is_running()
+                and self._active_meta is not None
+            ):
+                total_g = len(self._active_games)
+                tail = self._active_games[-100:]
+                offset = max(0, total_g - len(tail))
+                return {
+                    "meta": dict(self._active_meta),
+                    "summary": dict(self._active_summary) if self._active_summary is not None else None,
+                    "games_count": total_g,
+                    "recent_games": _with_game_indices(tail, offset=offset),
+                    "live_games": list(self._live_games.values()),
+                }
         meta = self.store.load_meta(tid)
         if meta is None:
             raise KeyError(f"Tournament not found: {tid!r}")
@@ -401,11 +485,13 @@ class TournamentRunner:
         games = self.store.load_games(tid)
         with self._lock:
             live = list(self._live_games.values()) if self._active_tid == tid else []
+        tail = games[-100:]
+        offset = max(0, len(games) - len(tail))
         return {
             "meta": meta,
             "summary": summary,
             "games_count": len(games),
-            "recent_games": games[-20:],
+            "recent_games": _with_game_indices(tail, offset=offset),
             "live_games": live,
         }
 
@@ -427,7 +513,13 @@ class TournamentRunner:
             self._pause_event.set()
             self._active_tid = tid
             self._live_games.clear()
-            self.store.update_meta(tid, status="running", error="")
+            updated_meta = self.store.update_meta(tid, status="running", error="")
+            self._active_meta = dict(updated_meta)
+            self._active_summary = self.store.load_summary(tid)
+            self._active_games = [
+                g for g in self.store.load_games(tid)
+                if g.get("result") in ("1-0", "0-1", "1/2-1/2")
+            ]
             self._active_thread = threading.Thread(
                 target=self._run_loop,
                 args=(tid,),
@@ -444,35 +536,67 @@ class TournamentRunner:
             if not self.is_running() or not tid:
                 return
             self._pause_event.clear()
-            self.store.update_meta(tid, status="paused")
+            meta = self.store.update_meta(tid, status="paused")
+            self._active_meta = dict(meta)
         self._emit("tournament_status", {"tid": tid, "status": "paused"})
 
     def resume(self, tid: str | None = None) -> dict[str, Any]:
+        stopping_th: threading.Thread | None = None
         with self._lock:
-            if self.is_running() and (tid is None or tid == self._active_tid):
+            if (
+                self.is_running()
+                and not self._stop_event.is_set()
+                and (tid is None or tid == self._active_tid)
+            ):
                 self._pause_event.set()
                 assert self._active_tid is not None
-                self.store.update_meta(self._active_tid, status="running")
+                meta = self.store.update_meta(self._active_tid, status="running")
+                self._active_meta = dict(meta)
                 active = self._active_tid
                 self._emit("tournament_status", {"tid": active, "status": "running"})
                 return self.get_tournament(active)
+            if self.is_running() and self._stop_event.is_set():
+                stopping_th = self._active_thread
+        if stopping_th is not None and stopping_th.is_alive():
+            stopping_th.join(timeout=5.0)
         if tid is None:
             raise RuntimeError("No tournament specified to resume")
         return self.start(tid)
 
-    def stop(self, *, wait_sec: float = 15.0) -> None:
+    def stop(self, tid: str | None = None, *, wait_sec: float = 15.0) -> None:
         with self._lock:
-            tid = self._active_tid
+            active_tid = self._active_tid
+            if tid is not None and active_tid != tid:
+                return
             th = self._active_thread
+            pool = self._active_pool
+            if active_tid is None and th is None:
+                return
             self._stop_event.set()
             self._pause_event.set()
+        if pool is not None:
+            pool.stop_all()
         if th is not None and th.is_alive():
             th.join(timeout=wait_sec)
-        if tid:
-            meta = self.store.load_meta(tid)
+        if th is not None and th.is_alive() and pool is not None:
+            logger.warning(
+                "Tournament %s did not stop within %.1fs; force-closing engine drivers",
+                active_tid,
+                wait_sec,
+            )
+            pool.close_all()
+            th.join(timeout=3.0)
+        if active_tid:
+            transitioned = False
+            meta = self.store.load_meta(active_tid)
             if meta and meta.get("status") in ("running", "paused"):
-                self.store.update_meta(tid, status="stopped")
-            self._emit("tournament_status", {"tid": tid, "status": "stopped"})
+                updated = self.store.update_meta(active_tid, status="stopped")
+                with self._lock:
+                    if self._active_tid == active_tid and self._active_meta is not None:
+                        self._active_meta = dict(updated)
+                transitioned = True
+            if transitioned:
+                self._emit("tournament_status", {"tid": active_tid, "status": "stopped"})
 
     def wait_until_done(self, timeout: float | None = None) -> dict[str, Any] | None:
         th = self._active_thread
@@ -510,6 +634,9 @@ class TournamentRunner:
         tc_base = spec.time_control
         rem_black_ms = int(tc_base.btime_ms)
         rem_white_ms = int(tc_base.wtime_ms)
+        base_mtg = int(tc_base.movestogo) if (tc_base.movestogo is not None and tc_base.movestogo > 0) else None
+        mtg_black: int | None = base_mtg
+        mtg_white: int | None = base_mtg
 
         side_metrics: dict[str, dict[str, Any]] = {
             "black": {"moves": 0, "total_ms": 0.0, "max_ms": 0.0, "illegal": 0, "timeouts": 0, "crashes": 0},
@@ -539,6 +666,7 @@ class TournamentRunner:
         def _update_live(last_mv: str = "", last_cp: int | None = None) -> None:
             snap = {
                 "game_key": job.game_key,
+                "index": job.round_num,
                 "round": job.round_num,
                 "black": black_name,
                 "white": white_name,
@@ -550,7 +678,7 @@ class TournamentRunner:
             }
             with self._lock:
                 self._live_games[job.game_key] = snap
-            self._emit("tournament_live_move", {"tid": tid, **snap})
+            self._emit("tournament_live_move", {"tid": tid, "live_game": dict(snap), **snap})
 
         _update_live()
 
@@ -584,7 +712,7 @@ class TournamentRunner:
                     wtime_ms=max(10, rem_white_ms),
                     binc_ms=tc_base.binc_ms,
                     winc_ms=tc_base.winc_ms,
-                    movestogo=tc_base.movestogo,
+                    movestogo=(mtg_black if is_black else mtg_white),
                     depth=tc_base.depth,
                     nodes=tc_base.nodes,
                     move_overhead_ms=tc_base.move_overhead_ms,
@@ -592,7 +720,13 @@ class TournamentRunner:
                 )
 
                 try:
-                    sr = drv.go(state, history, move_tc, rules_profile=spec.rules_profile)
+                    sr = drv.go(
+                        state,
+                        history,
+                        move_tc,
+                        rules_profile=spec.rules_profile,
+                        start_state=opening.start,
+                    )
                 except EngineProtocolError:
                     side_metrics[side_key]["illegal"] += 1
                     result_str = "0-1" if is_black else "1-0"
@@ -604,11 +738,27 @@ class TournamentRunner:
                     result_str = "0-1" if is_black else "1-0"
                     termination = f"{side_key}_timeout"
                     break
-                except (EngineProcessError, EngineError, Exception):
+                except (EngineProcessError, EngineError, Exception) as exc:
+                    if self._stop_event.is_set():
+                        result_str = "*"
+                        termination = "aborted"
+                        break
+                    logger.warning(
+                        "Engine %s crashed on game %s ply %d: %s",
+                        eid,
+                        job.game_key,
+                        len(history) + 1,
+                        exc,
+                    )
                     side_metrics[side_key]["crashes"] += 1
                     pool.restart_driver(eid)
                     result_str = "0-1" if is_black else "1-0"
                     termination = f"{side_key}_crash"
+                    break
+
+                if self._stop_event.is_set():
+                    result_str = "*"
+                    termination = "aborted"
                     break
 
                 # Verify legality strictly via core.py
@@ -625,60 +775,78 @@ class TournamentRunner:
                 if dt_ms > sm["max_ms"]:
                     sm["max_ms"] = dt_ms
 
-                # Update Fischer clocks if active
+                # Update Fischer clocks if active (subtract spent and check flag BEFORE adding increment)
                 if tc_base.mode == "fischer":
                     spent = max(0, int(round(dt_ms)) - int(tc_base.move_overhead_ms))
                     if is_black:
-                        rem_black_ms = rem_black_ms - spent + int(tc_base.binc_ms)
+                        rem_black_ms -= spent
                         if rem_black_ms <= 0:
                             side_metrics["black"]["timeouts"] += 1
                             result_str = "0-1"
                             termination = "black_time_forfeit"
                             break
+                        rem_black_ms += int(tc_base.binc_ms)
+                        if mtg_black is not None:
+                            mtg_black = mtg_black - 1 if mtg_black > 1 else base_mtg
                     else:
-                        rem_white_ms = rem_white_ms - spent + int(tc_base.winc_ms)
+                        rem_white_ms -= spent
                         if rem_white_ms <= 0:
                             side_metrics["white"]["timeouts"] += 1
                             result_str = "1-0"
                             termination = "white_time_forfeit"
                             break
+                        rem_white_ms += int(tc_base.winc_ms)
+                        if mtg_white is not None:
+                            mtg_white = mtg_white - 1 if mtg_white > 1 else base_mtg
 
                 state = apply_move(state, sr.move, validate=False)
                 history.append(sr.move)
                 rep_counts[state.position_key] += 1
 
+                stm_cp = _effective_stm_cp(sr.info)
+                eval_black_cp = (
+                    (stm_cp if is_black else -stm_cp) if stm_cp is not None else None
+                )
                 comments.append(
                     format_move_annotation(
-                        cp=sr.info.score_cp,
+                        cp=eval_black_cp,
                         depth=sr.info.depth if sr.info.depth > 0 else None,
                         time_ms=int(round(dt_ms)),
                         nodes=sr.info.nodes if sr.info.nodes > 0 else None,
                     )
                 )
-                _update_live(sr.move.notation, sr.info.score_cp)
+                _update_live(sr.move.notation, eval_black_cp)
 
-                # Optional symmetric resign / draw adjudication
-                cp = sr.info.score_cp
-                if cp is not None:
+                # Optional symmetric resign / draw adjudication (using Black-perspective cp)
+                if eval_black_cp is None:
+                    resign_streak_black = 0
+                    resign_streak_white = 0
+                    draw_streak = 0
+                else:
                     if adj.resign_enabled:
-                        if is_black:
-                            resign_streak_black = resign_streak_black + 1 if cp <= -adj.resign_cp else 0
-                            if resign_streak_black >= adj.resign_plies:
-                                result_str = "0-1"
-                                termination = "adjudication_resign"
+                        resign_streak_black = (
+                            resign_streak_black + 1 if eval_black_cp <= -adj.resign_cp else 0
+                        )
+                        resign_streak_white = (
+                            resign_streak_white + 1 if eval_black_cp >= adj.resign_cp else 0
+                        )
+                        if resign_streak_black >= adj.resign_plies:
+                            result_str = "0-1"
+                            termination = "adjudication_resign"
+                            break
+                        if resign_streak_white >= adj.resign_plies:
+                            result_str = "1-0"
+                            termination = "adjudication_resign"
+                            break
+                    if adj.draw_enabled:
+                        if len(history) >= adj.draw_min_ply:
+                            draw_streak = draw_streak + 1 if abs(eval_black_cp) <= adj.draw_cp else 0
+                            if draw_streak >= adj.draw_plies:
+                                result_str = "1/2-1/2"
+                                termination = "adjudication_draw"
                                 break
                         else:
-                            resign_streak_white = resign_streak_white + 1 if cp <= -adj.resign_cp else 0
-                            if resign_streak_white >= adj.resign_plies:
-                                result_str = "1-0"
-                                termination = "adjudication_resign"
-                                break
-                    if adj.draw_enabled and len(history) >= adj.draw_min_ply:
-                        draw_streak = draw_streak + 1 if abs(cp) <= adj.draw_cp else 0
-                        if draw_streak >= adj.draw_plies:
-                            result_str = "1/2-1/2"
-                            termination = "adjudication_draw"
-                            break
+                            draw_streak = 0
         finally:
             with self._lock:
                 self._live_games.pop(job.game_key, None)
@@ -692,6 +860,7 @@ class TournamentRunner:
 
         return {
             "game_key": job.game_key,
+            "index": job.round_num,
             "round": job.round_num,
             "pair_index": job.pair_index,
             "game_in_pair": job.game_in_pair,
@@ -701,6 +870,7 @@ class TournamentRunner:
             "white": white_name,
             "opening": opening.label or "startpos",
             "start_fen": format_position(opening.start),
+            "start_reversible_plies": int(opening.start.reversible_plies),
             "moves": [m.notation for m in history],
             "comments": comments,
             "plies": len(history),
@@ -831,8 +1001,12 @@ class TournamentRunner:
                 continue
             start_state = None
             raw_start_fen = g.get("start_fen")
-            if raw_start_fen and raw_start_fen != default_start_fen:
-                start_state = parse_position(raw_start_fen)
+            start_rev = int(g.get("start_reversible_plies", 0) or 0)
+            if (raw_start_fen and raw_start_fen != default_start_fen) or start_rev > 0:
+                start_state = parse_position(
+                    raw_start_fen or default_start_fen,
+                    reversible_plies=start_rev,
+                )
             tags = {
                 "Event": spec.title,
                 "Site": "MakhosArena",
@@ -926,13 +1100,18 @@ class TournamentRunner:
             else None
         )
         pool = _WorkerPool(self.engine_manager, spec.use_global_overrides, overrides)
+        with self._lock:
+            self._active_pool = pool
 
         finished_games = [
             g for g in existing_games if g.get("result") in ("1-0", "0-1", "1/2-1/2")
         ]
+        with self._lock:
+            self._active_games = list(finished_games)
         sprt_stopped = False
         final_status = "completed"
         error_msg = ""
+        failed_games = 0
 
         try:
             with ThreadPoolExecutor(max_workers=spec.workers, thread_name_prefix="arena-wk") as ex:
@@ -969,7 +1148,14 @@ class TournamentRunner:
                         try:
                             rec = fut.result()
                         except Exception as exc:
+                            failed_games += 1
                             error_msg = str(exc)
+                            logger.warning(
+                                "Tournament %s game %s failed: %s",
+                                tid,
+                                job.game_key,
+                                exc,
+                            )
                             self._emit(
                                 "tournament_error",
                                 {"tid": tid, "game_key": job.game_key, "error": error_msg},
@@ -983,12 +1169,16 @@ class TournamentRunner:
                                 tid, spec, finished_games, len(schedule)
                             )
                             self.store.save_summary(tid, summary)
+                            with self._lock:
+                                self._active_games = list(finished_games)
+                                self._active_summary = dict(summary)
                             self._emit(
                                 "tournament_game_finished",
                                 {
                                     "tid": tid,
                                     "game": {
                                         "game_key": rec["game_key"],
+                                        "index": rec.get("index", rec["round"]),
                                         "round": rec["round"],
                                         "black": rec["black"],
                                         "white": rec["white"],
@@ -1009,26 +1199,35 @@ class TournamentRunner:
 
             if self._stop_event.is_set():
                 final_status = "stopped"
-            elif error_msg and not finished_games:
+            elif failed_games > 0:
                 final_status = "error"
+                if not error_msg:
+                    error_msg = f"{failed_games} game(s) failed to run"
             else:
                 final_status = "completed"
         except Exception as exc:
+            logger.exception("Tournament %s coordinator loop crashed", tid)
             final_status = "error"
             error_msg = str(exc)
         finally:
             pool.close_all()
             with self._lock:
+                if self._active_pool is pool:
+                    self._active_pool = None
                 self._live_games.clear()
-            self.store.update_meta(tid, status=final_status, error=error_msg)
+            updated_meta = self.store.update_meta(tid, status=final_status, error=error_msg)
             summary = self._compute_summary(tid, spec, finished_games, len(schedule))
             self.store.save_summary(tid, summary)
+            with self._lock:
+                self._active_meta = dict(updated_meta)
+                self._active_summary = dict(summary)
+                self._active_games = list(finished_games)
             exports: dict[str, str] = {}
             if finished_games:
                 try:
                     exports = self.export_reports(tid)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Failed to export reports for tournament %s: %s", tid, exc)
             self._emit(
                 "tournament_status",
                 {
@@ -1039,6 +1238,11 @@ class TournamentRunner:
                     "exports": exports,
                 },
             )
+            with self._lock:
+                if self._active_tid == tid:
+                    self._active_meta = None
+                    self._active_summary = None
+                    self._active_games = []
 
     def close(self) -> None:
         self.stop(wait_sec=10.0)

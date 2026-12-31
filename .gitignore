@@ -2,8 +2,10 @@ __pycache__/
 *.py[cod]
 *$py.class
 data/
+engines/
 *.egg-info/
 dist/
+dist_stage/
 build/
 release/
 *.spec.bak

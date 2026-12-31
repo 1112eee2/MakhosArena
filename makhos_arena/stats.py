@@ -86,19 +86,6 @@ def compute_match_stats(
 
     if total_games == 0:
         elo_display = "N/A"
-    elif 0.0 < score_frac < 1.0 and n_pairs >= 2:
-        vals = (0.0, 0.25, 0.5, 0.75, 1.0)
-        probs = [c / n_pairs for c in penta]
-        mu = sum(p * v for p, v in zip(probs, vals))
-        var_pair = sum(p * ((v - mu) ** 2) for p, v in zip(probs, vals))
-        se = math.sqrt(max(var_pair, 1e-12) / n_pairs)
-        lo = max(1e-6, min(1.0 - 1e-6, mu - _Z95 * se))
-        hi = max(1e-6, min(1.0 - 1e-6, mu + _Z95 * se))
-        elo = round(logistic_elo(mu), 2)
-        elo_lb95 = round(logistic_elo(lo), 2)
-        elo_ub95 = round(logistic_elo(hi), 2)
-        elo_ci95 = round((elo_ub95 - elo_lb95) / 2.0, 2)
-        elo_display = f"{elo:+.2f} ± {elo_ci95:.2f}"
     elif score_frac >= 1.0:
         z2 = _Z95 ** 2
         wilson_lo = total_games / (total_games + z2)
@@ -110,8 +97,37 @@ def compute_match_stats(
         elo_ub95 = round(logistic_elo(wilson_hi), 1)
         elo_display = f"<-800 (0.0%; Wilson 95% UB <= {elo_ub95:+.1f})"
     else:
-        elo = round(logistic_elo(score_frac), 2)
-        elo_display = f"{elo:+.2f} (n_pairs={n_pairs})"
+        vals = (0.0, 0.25, 0.5, 0.75, 1.0)
+        probs = [c / n_pairs for c in penta] if n_pairs > 0 else []
+        mu = sum(p * v for p, v in zip(probs, vals)) if n_pairs > 0 else score_frac
+        if n_pairs >= 2 and 0.0 < mu < 1.0:
+            var_pair = sum(p * ((v - mu) ** 2) for p, v in zip(probs, vals))
+            se = math.sqrt(max(var_pair, 1e-12) / n_pairs)
+            lo = max(1e-6, min(1.0 - 1e-6, mu - _Z95 * se))
+            hi = max(1e-6, min(1.0 - 1e-6, mu + _Z95 * se))
+            elo = round(logistic_elo(mu), 2)
+            elo_lb95 = round(logistic_elo(lo), 2)
+            elo_ub95 = round(logistic_elo(hi), 2)
+            elo_ci95 = round((elo_ub95 - elo_lb95) / 2.0, 2)
+            elo_display = f"{elo:+.2f} ± {elo_ci95:.2f}"
+        else:
+            z2 = _Z95 ** 2
+            denom = total_games + z2
+            center = (total_points + 0.5 * z2) / denom
+            half = (_Z95 / denom) * math.sqrt(
+                total_points * (total_games - total_points) / total_games + 0.25 * z2
+            )
+            lo = max(1e-6, min(1.0 - 1e-6, center - half))
+            hi = max(1e-6, min(1.0 - 1e-6, center + half))
+            elo = round(logistic_elo(score_frac), 2)
+            elo_lb95 = round(logistic_elo(lo), 2)
+            elo_ub95 = round(logistic_elo(hi), 2)
+            elo_ci95 = round((elo_ub95 - elo_lb95) / 2.0, 2)
+            elo_display = (
+                f"{elo:+.2f} ± {elo_ci95:.2f}"
+                if n_pairs >= 2
+                else f"{elo:+.2f} (n_pairs={n_pairs})"
+            )
 
     return {
         "pairs": n_pairs,
@@ -145,6 +161,16 @@ def compute_sprt(
     """
     if len(penta_counts) != 5:
         raise ValueError("penta_counts must have length 5: [LL, DL, DD/WL, WD, WW]")
+    alpha = float(alpha)
+    beta = float(beta)
+    elo0 = float(elo0)
+    elo1 = float(elo1)
+    if not (0.0 < alpha < 1.0):
+        raise ValueError(f"alpha must be strictly between 0 and 1 (got {alpha!r})")
+    if not (0.0 < beta < 1.0):
+        raise ValueError(f"beta must be strictly between 0 and 1 (got {beta!r})")
+    if elo1 <= elo0:
+        raise ValueError(f"elo1 ({elo1!r}) must be strictly greater than elo0 ({elo0!r})")
     lower_bound = math.log(beta / (1.0 - alpha))
     upper_bound = math.log((1.0 - beta) / alpha)
     n = sum(int(c) for c in penta_counts)

@@ -273,6 +273,154 @@ class TestArenaServerAndUI(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ev["type"], "analysis_info")
             self.assertEqual(ev["depth"], 8)
 
+    async def test_phase2_security_version_console_annotate_stop_overrides_and_editor(self) -> None:
+        import sys
+        import textwrap
+        import tomllib
+        import makhos_arena
+
+        # 1. Version 0.2.2 parity across __version__, pyproject.toml, /api/health, and WS hello
+        pyproject = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
+        self.assertEqual(makhos_arena.__version__, "0.2.2")
+        self.assertEqual(pyproject["project"]["version"], "0.2.2")
+        async with self.client.get("/api/health") as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertEqual((await resp.json())["version"], "0.2.2")
+        async with self.client.ws_connect("/ws") as ws:
+            hello = await ws.receive_json(timeout=2.0)
+            self.assertEqual(hello["version"], "0.2.2")
+
+        # 2. Foreign Origin on mutating /api/* -> 403; GET unaffected; malformed JSON -> 400
+        async with self.client.post(
+            "/api/game/new",
+            json={"rules_profile": "project"},
+            headers={"Origin": "http://evil.example"},
+        ) as resp:
+            self.assertEqual(resp.status, 403)
+        async with self.client.get("/api/health", headers={"Origin": "http://evil.example"}) as resp:
+            self.assertEqual(resp.status, 200)
+        async with self.client.post(
+            "/api/game/new",
+            data="{not-valid-json",
+            headers={"Content-Type": "application/json"},
+        ) as resp:
+            self.assertEqual(resp.status, 400)
+
+        # 3. /api/pgn/load-local path traversal / outside allowed roots -> 403
+        outside_file = Path(self._tmp.name) / "secret.pgn"
+        outside_file.write_text('[Event "X"]\n[Result "*"]\n\n*\n', encoding="utf-8")
+        async with self.client.post("/api/pgn/load-local", json={"path": str(outside_file)}) as resp:
+            self.assertEqual(resp.status, 403)
+        async with self.client.post("/api/pgn/load-local", json={"path": "../../pyproject.toml"}) as resp:
+            self.assertEqual(resp.status, 403)
+
+        # 4. /api/game/new with reversible_plies + POST /api/game/annotate-move persistence
+        async with self.client.post(
+            "/api/game/new",
+            json={"rules_profile": "project", "fen": "B:BM25,26:RM6,7", "reversible_plies": 5},
+        ) as resp:
+            self.assertEqual(resp.status, 200)
+            st = await resp.json()
+            self.assertEqual(st["reversible_plies"], 5)
+            mv = st["legal_moves"][0]["notation"]
+        async with self.client.post("/api/game/move", json={"notation": mv}) as resp:
+            self.assertEqual(resp.status, 200)
+        async with self.client.post(
+            "/api/game/annotate-move", json={"ply": 1, "comment": "Key push", "nag": "!"}
+        ) as resp:
+            self.assertEqual(resp.status, 200)
+            ann = await resp.json()
+            self.assertEqual(ann["moves"][0]["comment"], "Key push")
+            self.assertEqual(ann["moves"][0]["nag"], "!")
+        async with self.client.post("/api/game/export-pgn", json={}) as resp:
+            self.assertEqual(resp.status, 200)
+            pgn = (await resp.json())["pgn"]
+            self.assertIn("Key push", pgn)
+
+        # 5. /api/tournaments/{tid}/stop invalid tid -> 404
+        async with self.client.post("/api/tournaments/nonexistent-tid-999/stop", json={}) as resp:
+            self.assertEqual(resp.status, 404)
+
+        # 6. PUT /api/overrides explicit enabled=false disables after enabling
+        async with self.client.put("/api/overrides", json={"enabled": True, "threads": 4}) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertTrue((await resp.json())["overrides"]["enabled"])
+        async with self.client.put("/api/overrides", json={"enabled": False}) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertFalse((await resp.json())["overrides"]["enabled"])
+
+        # 7. /api/editor/validate rejects 0-legal board and bad reversible_plies
+        blocked_board = [0] * 32
+        blocked_board[28] = 2  # BLACK_MAN at (7,0)
+        blocked_board[24] = 1  # RED_MAN at (6,1)
+        blocked_board[21] = 1  # RED_MAN at (5,2) -> blocks diagonal jump too
+        async with self.client.post(
+            "/api/editor/validate", json={"board": blocked_board, "turn": "black"}
+        ) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertFalse((await resp.json())["valid"])
+        async with self.client.post(
+            "/api/editor/validate", json={"board": blocked_board, "turn": "black", "reversible_plies": "bad"}
+        ) as resp:
+            self.assertEqual(resp.status, 400)
+
+        # 8. PUT /api/engines/{id} replace_options + /console & /raw (meta["id"] + seq)
+        mock_script = Path(self._tmp.name) / "srv_mock_uci.py"
+        mock_script.write_text(
+            textwrap.dedent(
+                """
+                import sys
+                for raw in sys.stdin:
+                    cmd = raw.strip()
+                    if cmd == "uci":
+                        print("id name SrvMock", flush=True)
+                        print("uciok", flush=True)
+                    elif cmd == "isready":
+                        print("readyok", flush=True)
+                    elif cmd == "pingtest":
+                        print("pongtest 123", flush=True)
+                    elif cmd == "quit":
+                        break
+                """
+            ),
+            encoding="utf-8",
+        )
+        async with self.client.post(
+            "/api/engines",
+            json={
+                "name": "SrvMock",
+                "protocol": "uci",
+                "command": sys.executable,
+                "args": ["-B", str(mock_script)],
+                "options": {"Hash": 64, "Threads": 2},
+            },
+        ) as resp:
+            self.assertEqual(resp.status, 201)
+            eid = (await resp.json())["engine"]["id"]
+
+        async with self.client.put(
+            f"/api/engines/{eid}",
+            json={"options": {"Hash": 128}, "replace_options": True},
+        ) as resp:
+            self.assertEqual(resp.status, 200)
+            opts = (await resp.json())["engine"]["options"]
+            self.assertEqual(opts, {"Hash": 128})
+
+        async with self.client.post(f"/api/engines/{eid}/raw", json={"command": "pingtest"}) as resp:
+            self.assertEqual(resp.status, 200)
+            raw_res = await resp.json()
+            self.assertTrue(raw_res["ok"])
+            self.assertTrue(any("pongtest 123" in ln for ln in raw_res["lines"]))
+
+        async with self.client.get(f"/api/engines/{eid}/console") as resp:
+            self.assertEqual(resp.status, 200)
+            cons = await resp.json()
+            self.assertEqual(cons["engine_id"], eid)
+            logs = cons["logs"]
+            self.assertGreater(len(logs), 0)
+            seqs = [e["seq"] for e in logs]
+            self.assertEqual(seqs, sorted(seqs))
+
 
 class TestCliDesktopAndJsSyntax(unittest.TestCase):
     def test_cli_parser_defaults(self) -> None:

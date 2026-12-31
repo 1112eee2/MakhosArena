@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import logging
 from pathlib import Path
 from typing import Sequence
 
-from .desktop import launch_desktop
+from .desktop import is_loopback_host, launch_desktop
+
+logger = logging.getLogger(__name__)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -35,6 +38,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     mode = "headless" if args.headless else ("browser" if args.browser else "desktop")
+    if mode != "desktop" and not is_loopback_host(args.host):
+        logger.warning(
+            "Non-loopback --host=%r specified for %s mode; server APIs are unauthenticated.",
+            args.host,
+            mode,
+        )
     return launch_desktop(
         host=args.host,
         port=args.port,

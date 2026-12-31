@@ -561,6 +561,10 @@
     <section id="ws-engines" class="workspace">
       <div class="toolbar">
         <strong data-i18n="eng_global_overrides" style="font-size:12.5px;margin-right:6px;">Global tournament overrides</strong>
+        <label class="check-row">
+          <input id="ov-enabled" type="checkbox">
+          <span data-i18n="eng_enable_overrides">Enable overrides</span>
+        </label>
         <label for="ov-hash">Hash MB</label>
         <input id="ov-hash" type="number" min="4" max="16384" value="64" style="width:76px;">
         <label for="ov-threads">Threads</label>
@@ -588,7 +592,7 @@
           <div class="pane-section">
             <div class="col">
               <label for="eng-add-name">Name</label>
-              <input id="eng-add-name" type="text" placeholder="Freed V2 PGO">
+              <input id="eng-add-name" type="text" placeholder="Freed V3.1 / V2">
             </div>
             <div class="col">
               <label for="eng-add-protocol">Protocol</label>

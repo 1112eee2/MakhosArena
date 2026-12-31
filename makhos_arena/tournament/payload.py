@@ -11,7 +11,18 @@ def normalize_tournament_payload(raw: dict[str, Any]) -> dict[str, Any]:
     summary = raw.get("summary") or {}
     spec = meta.get("spec") or {}
     tid = meta.get("id") or summary.get("id") or ""
-    games = raw.get("recent_games") or raw.get("games") or []
+    raw_games = raw.get("recent_games") or raw.get("games") or []
+    games: list[dict[str, Any]] = []
+    for idx, g in enumerate(raw_games, start=1):
+        if isinstance(g, dict):
+            item = dict(g)
+            if "index" not in item:
+                item["index"] = item.get("round", idx)
+            if "round" not in item:
+                item["round"] = item["index"]
+            games.append(item)
+        else:
+            games.append(g)
     sprt = summary.get("sprt") or None
     if sprt is not None:
         sprt = dict(sprt)
@@ -27,6 +38,9 @@ def normalize_tournament_payload(raw: dict[str, Any]) -> dict[str, Any]:
         if "elo_error" not in match_stats and "elo_ci95" in match_stats:
             match_stats["elo_error"] = match_stats["elo_ci95"]
 
+    crosstable = summary.get("crosstable")
+    standings = list((crosstable or {}).get("standings") or [])
+
     return {
         "id": tid,
         "name": meta.get("title") or summary.get("title") or spec.get("title") or tid,
@@ -35,7 +49,8 @@ def normalize_tournament_payload(raw: dict[str, Any]) -> dict[str, Any]:
         "status": meta.get("status") or summary.get("status") or "created",
         "completed_games": summary.get("completed_games", raw.get("games_count", len(games))),
         "total_games": summary.get("total_games", meta.get("total_games", 0)),
-        "crosstable": summary.get("crosstable"),
+        "crosstable": crosstable,
+        "standings": standings,
         "match_stats": match_stats,
         "h2h_stats": summary.get("h2h_stats"),
         "sprt": sprt,

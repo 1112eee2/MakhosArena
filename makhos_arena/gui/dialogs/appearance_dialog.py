@@ -23,7 +23,6 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
-    QRadioButton,
     QSpinBox,
     QStackedWidget,
     QTableWidget,
@@ -46,13 +45,10 @@ from ...core import (
     resolve_move_by_notation,
 )
 from ...pdn import parse_pdn_fen
-from ..i18n import get_language, set_language, tr
-from ..theme import ENGINE_COLORS, THEMES, get_theme, resolve_theme_name
+from ..board_widget import BOARD_PALETTES
+from ..i18n import bi, set_language, tr
+from ..theme import ENGINE_COLORS, get_theme, resolve_theme_name
 from .setup_position import paint_makhos_piece
-
-
-def _bi(en: str, th: str) -> str:
-    return th if get_language() == "th" else en
 
 
 class _ThemeSwatchesWidget(QFrame):
@@ -137,10 +133,10 @@ class AppearanceDialog(QDialog):
         self.rail = QListWidget(self)
         self.rail.setFixedWidth(168)
         sections = [
-            _bi("Theme & Colors", "ธีมและสีโปรแกรม"),
-            _bi("Board & Pieces", "กระดานและตัวหมาก"),
-            _bi("Movelist & Engine Output", "ตารางตาเดินและวิเคราะห์"),
-            _bi("Sounds & General", "เสียงและตั้งค่าทั่วไป"),
+            bi("Theme & Colors", "ธีมและสีโปรแกรม"),
+            bi("Board & Pieces", "กระดานและตัวหมาก"),
+            bi("Movelist & Engine Output", "ตารางตาเดินและวิเคราะห์"),
+            bi("Sounds & General", "เสียงและตั้งค่าทั่วไป"),
         ]
         for s_lbl in sections:
             item = QListWidgetItem(s_lbl)
@@ -185,7 +181,7 @@ class AppearanceDialog(QDialog):
         vbox.setContentsMargins(4, 4, 4, 4)
         vbox.setSpacing(8)
 
-        grp_theme = QGroupBox(_bi("Color Scheme & Language", "ชุดสีและภาษา"), page)
+        grp_theme = QGroupBox(bi("Color Scheme & Language", "ชุดสีและภาษา"), page)
         form = QFormLayout(grp_theme)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
 
@@ -210,33 +206,33 @@ class AppearanceDialog(QDialog):
         if l_idx >= 0:
             self.cb_lang.setCurrentIndex(l_idx)
 
-        form.addRow(_bi("Theme:", "ชุดสีโปรแกรม:"), self.cb_theme)
-        form.addRow(_bi("Preview:", "ตัวอย่างสี:"), self.swatches)
-        form.addRow(_bi("Language:", "ภาษา (Language):"), self.cb_lang)
+        form.addRow(bi("Theme:", "ชุดสีโปรแกรม:"), self.cb_theme)
+        form.addRow(bi("Preview:", "ตัวอย่างสี:"), self.swatches)
+        form.addRow(bi("Language:", "ภาษา (Language):"), self.cb_lang)
         vbox.addWidget(grp_theme)
 
-        grp_layout = QGroupBox(_bi("Workspace Layout", "การจัดวางหน้าต่างหลัก"), page)
+        grp_layout = QGroupBox(bi("Workspace Layout", "การจัดวางหน้าต่างหลัก"), page)
         lform = QFormLayout(grp_layout)
         lform.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
 
         self.cb_board_side = QComboBox(grp_layout)
-        self.cb_board_side.addItem(_bi("Left (Classic Arena)", "ซ้าย (มาตรฐาน Arena)"), "left")
-        self.cb_board_side.addItem(_bi("Right", "ขวา"), "right")
+        self.cb_board_side.addItem(bi("Left (Classic Arena)", "ซ้าย (มาตรฐาน Arena)"), "left")
+        self.cb_board_side.addItem(bi("Right", "ขวา"), "right")
         self.cb_board_side.setCurrentIndex(0 if self._s.board_side == "left" else 1)
 
         self.cb_clocks_pos = QComboBox(grp_layout)
-        self.cb_clocks_pos.addItem(_bi("Top (Above Movelist)", "ด้านบน (เหนือตารางตาเดิน)"), "top")
-        self.cb_clocks_pos.addItem(_bi("Bottom (Below Movelist)", "ด้านล่าง"), "bottom")
+        self.cb_clocks_pos.addItem(bi("Top (Above Movelist)", "ด้านบน (เหนือตารางตาเดิน)"), "top")
+        self.cb_clocks_pos.addItem(bi("Bottom (Below Movelist)", "ด้านล่าง"), "bottom")
         self.cb_clocks_pos.setCurrentIndex(0 if self._s.clocks_position == "top" else 1)
 
         self.cb_toolbar_pos = QComboBox(grp_layout)
-        self.cb_toolbar_pos.addItem(_bi("Top", "ด้านบน"), "top")
-        self.cb_toolbar_pos.addItem(_bi("Left", "ด้านซ้าย"), "left")
+        self.cb_toolbar_pos.addItem(bi("Top", "ด้านบน"), "top")
+        self.cb_toolbar_pos.addItem(bi("Left", "ด้านซ้าย"), "left")
         self.cb_toolbar_pos.setCurrentIndex(0 if self._s.toolbar_position == "top" else 1)
 
-        lform.addRow(_bi("Board Side:", "ตำแหน่งกระดาน:"), self.cb_board_side)
-        lform.addRow(_bi("Clocks Position:", "ตำแหน่งนาฬิกา:"), self.cb_clocks_pos)
-        lform.addRow(_bi("Toolbar Position:", "ตำแหน่งแถบเครื่องมือ:"), self.cb_toolbar_pos)
+        lform.addRow(bi("Board Side:", "ตำแหน่งกระดาน:"), self.cb_board_side)
+        lform.addRow(bi("Clocks Position:", "ตำแหน่งนาฬิกา:"), self.cb_clocks_pos)
+        lform.addRow(bi("Toolbar Position:", "ตำแหน่งแถบเครื่องมือ:"), self.cb_toolbar_pos)
         vbox.addWidget(grp_layout)
         vbox.addStretch(1)
         return page
@@ -250,15 +246,15 @@ class AppearanceDialog(QDialog):
         vbox.setContentsMargins(4, 4, 4, 4)
         vbox.setSpacing(8)
 
-        grp_style = QGroupBox(_bi("Board Style & Overlays", "สไตล์กระดานและตัวช่วยแสดงผล"), page)
+        grp_style = QGroupBox(bi("Board Style & Overlays", "สไตล์กระดานและตัวช่วยแสดงผล"), page)
         grid = QGridLayout(grp_style)
         grid.setSpacing(6)
 
-        grid.addWidget(QLabel(_bi("Board Surface:", "ลายพื้นกระดาน:"), grp_style), 0, 0)
+        grid.addWidget(QLabel(bi("Board Surface:", "ลายพื้นกระดาน:"), grp_style), 0, 0)
         self.cb_board_theme = QComboBox(grp_style)
-        self.cb_board_theme.addItem(_bi("Warm Wood (Birch/Teak)", "ไม้คลาสสิก (Wood)"), "wood")
-        self.cb_board_theme.addItem(_bi("Tournament Slate", "สเลตเทา (Slate)"), "slate")
-        self.cb_board_theme.addItem(_bi("Emerald Club", "เขียวมรกต (Emerald)"), "emerald")
+        self.cb_board_theme.addItem(bi("Warm Wood (Birch/Teak)", "ไม้คลาสสิก (Wood)"), "wood")
+        self.cb_board_theme.addItem(bi("Tournament Slate", "สเลตเทา (Slate)"), "slate")
+        self.cb_board_theme.addItem(bi("Emerald Club", "เขียวมรกต (Emerald)"), "emerald")
         bt_idx = self.cb_board_theme.findData(self._s.board_theme)
         if bt_idx >= 0:
             self.cb_board_theme.setCurrentIndex(bt_idx)
@@ -266,7 +262,7 @@ class AppearanceDialog(QDialog):
 
         self.chk_coords = QCheckBox(tr("act_show_coords"), grp_style)
         self.chk_coords.setChecked(bool(self._s.show_coords))
-        self.chk_eval_bar = QCheckBox(_bi("Show Evaluation Bar", "แสดงแถบค่าประเมินข้างกระดาน"), grp_style)
+        self.chk_eval_bar = QCheckBox(bi("Show Evaluation Bar", "แสดงแถบค่าประเมินข้างกระดาน"), grp_style)
         self.chk_eval_bar.setChecked(bool(self._s.show_eval_bar))
         self.chk_pv_arrows = QCheckBox(tr("act_show_pv_arrows"), grp_style)
         self.chk_pv_arrows.setChecked(bool(self._s.show_pv_arrows))
@@ -285,7 +281,7 @@ class AppearanceDialog(QDialog):
         grid.addWidget(self.chk_board_nav, 3, 1)
         vbox.addWidget(grp_style)
 
-        grp_chrome = QGroupBox(_bi("Workspace Panels", "แผงเครื่องมือในหน้าต่างหลัก"), page)
+        grp_chrome = QGroupBox(bi("Workspace Panels", "แผงเครื่องมือในหน้าต่างหลัก"), page)
         cgrid = QGridLayout(grp_chrome)
         self.chk_show_toolbar = QCheckBox(tr("act_show_toolbar"), grp_chrome)
         self.chk_show_toolbar.setChecked(bool(self._s.show_toolbar))
@@ -316,16 +312,16 @@ class AppearanceDialog(QDialog):
         vbox.setContentsMargins(4, 4, 4, 4)
         vbox.setSpacing(8)
 
-        grp_ml = QGroupBox(_bi("Movelist Display", "การแสดงผลตารางตาเดิน"), page)
+        grp_ml = QGroupBox(bi("Movelist Display", "การแสดงผลตารางตาเดิน"), page)
         ml_lay = QVBoxLayout(grp_ml)
         self.chk_fixed_ml = QCheckBox(tr("ctx_fixed_format"), grp_ml)
         self.chk_fixed_ml.setChecked(bool(self._s.fixed_movelist_format))
         self.chk_ml_evals = QCheckBox(
-            _bi("Show Engine Evals / Times in Movelist", "แสดงค่าประเมิน / เวลาในตารางตาเดิน"), grp_ml
+            bi("Show Engine Evals / Times in Movelist", "แสดงค่าประเมิน / เวลาในตารางตาเดิน"), grp_ml
         )
         self.chk_ml_evals.setChecked(bool(self._s.show_evals_in_movelist))
         self.chk_ml_comments = QCheckBox(
-            _bi("Show Comments in Movelist", "แสดงหมายเหตุในตารางตาเดิน"), grp_ml
+            bi("Show Comments in Movelist", "แสดงหมายเหตุในตารางตาเดิน"), grp_ml
         )
         self.chk_ml_comments.setChecked(bool(self._s.show_comments_in_movelist))
         self.chk_ml_nav = QCheckBox(tr("act_show_movelist_nav"), grp_ml)
@@ -337,7 +333,7 @@ class AppearanceDialog(QDialog):
         ml_lay.addWidget(self.chk_ml_nav)
         vbox.addWidget(grp_ml)
 
-        grp_ana = QGroupBox(_bi("Engine Analysis Area", "แผงวิเคราะห์เอนจิน"), page)
+        grp_ana = QGroupBox(bi("Engine Analysis Area", "แผงวิเคราะห์เอนจิน"), page)
         aform = QFormLayout(grp_ana)
         aform.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
 
@@ -345,18 +341,18 @@ class AppearanceDialog(QDialog):
         self.chk_show_analysis.setChecked(bool(self._s.show_analysis))
 
         self.cb_ana_pos = QComboBox(grp_ana)
-        self.cb_ana_pos.addItem(_bi("Bottom", "ด้านล่าง"), "bottom")
-        self.cb_ana_pos.addItem(_bi("Top", "ด้านบน"), "top")
+        self.cb_ana_pos.addItem(bi("Bottom", "ด้านล่าง"), "bottom")
+        self.cb_ana_pos.addItem(bi("Top", "ด้านบน"), "top")
         self.cb_ana_pos.setCurrentIndex(0 if self._s.analysis_position == "bottom" else 1)
 
         self.cb_ana_cols = QComboBox(grp_ana)
-        self.cb_ana_cols.addItem(_bi("1 Column (Stacked)", "1 คอลัมน์ (เรียงซ้อนแนวตั้ง)"), 1)
-        self.cb_ana_cols.addItem(_bi("2 Columns (Side-by-Side)", "2 คอลัมน์ (เคียงข้าง)"), 2)
+        self.cb_ana_cols.addItem(bi("1 Column (Stacked)", "1 คอลัมน์ (เรียงซ้อนแนวตั้ง)"), 1)
+        self.cb_ana_cols.addItem(bi("2 Columns (Side-by-Side)", "2 คอลัมน์ (เคียงข้าง)"), 2)
         self.cb_ana_cols.setCurrentIndex(1 if int(self._s.analysis_columns) == 2 else 0)
 
         aform.addRow("", self.chk_show_analysis)
-        aform.addRow(_bi("Analysis Position:", "ตำแหน่งแผงวิเคราะห์:"), self.cb_ana_pos)
-        aform.addRow(_bi("Analysis Columns:", "จำนวนคอลัมน์:"), self.cb_ana_cols)
+        aform.addRow(bi("Analysis Position:", "ตำแหน่งแผงวิเคราะห์:"), self.cb_ana_pos)
+        aform.addRow(bi("Analysis Columns:", "จำนวนคอลัมน์:"), self.cb_ana_cols)
         vbox.addWidget(grp_ana)
         vbox.addStretch(1)
         return page
@@ -370,7 +366,7 @@ class AppearanceDialog(QDialog):
         vbox.setContentsMargins(4, 4, 4, 4)
         vbox.setSpacing(8)
 
-        grp_snd = QGroupBox(_bi("Sounds & Behavior", "เสียงและพฤติกรรมโปรแกรม"), page)
+        grp_snd = QGroupBox(bi("Sounds & Behavior", "เสียงและพฤติกรรมโปรแกรม"), page)
         form = QFormLayout(grp_snd)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
 
@@ -379,7 +375,11 @@ class AppearanceDialog(QDialog):
         self.chk_autoflag = QCheckBox(tr("act_autoflag"), grp_snd)
         self.chk_autoflag.setChecked(bool(self._s.autoflag))
         self.chk_ponder = QCheckBox(tr("act_eng_ponder"), grp_snd)
-        self.chk_ponder.setChecked(bool(self._s.ponder_enabled))
+        self.chk_ponder.setChecked(False)
+        self.chk_ponder.setEnabled(False)
+        self.chk_ponder.setToolTip(
+            bi("Not yet supported by current engines", "เอนจินปัจจุบันยังไม่รองรับการคิดล่วงหน้า (Ponder)")
+        )
 
         self.cb_rules = QComboBox(grp_snd)
         self.cb_rules.addItem("project (FMJD / 80-ply + 3-fold)", "project")
@@ -403,9 +403,9 @@ class AppearanceDialog(QDialog):
         form.addRow("", self.chk_sound)
         form.addRow("", self.chk_autoflag)
         form.addRow("", self.chk_ponder)
-        form.addRow(_bi("Default Rules Profile:", "กติกาเริ่มต้น:"), self.cb_rules)
-        form.addRow(_bi("Default Move Time:", "เวลาต่อตาเริ่มต้น:"), self.sp_def_mt)
-        form.addRow(_bi("Move Overhead:", "เวลาเผื่อ (Overhead):"), self.sp_overhead)
+        form.addRow(bi("Default Rules Profile:", "กติกาเริ่มต้น:"), self.cb_rules)
+        form.addRow(bi("Default Move Time:", "เวลาต่อตาเริ่มต้น:"), self.sp_def_mt)
+        form.addRow(bi("Move Overhead:", "เวลาเผื่อ (Overhead):"), self.sp_overhead)
         vbox.addWidget(grp_snd)
         vbox.addStretch(1)
         return page
@@ -498,14 +498,14 @@ class GameDataDialog(QDialog):
         if rp_idx >= 0:
             self.cb_rules.setCurrentIndex(rp_idx)
 
-        form.addRow(_bi("Black Player (1st):", "ผู้เล่นดำ (เดินก่อน):"), self.ed_black)
-        form.addRow(_bi("Red Player (2nd):", "ผู้เล่นแดง (เดินหลัง):"), self.ed_red)
-        form.addRow(_bi("Event:", "รายการแข่งขัน:"), self.ed_event)
-        form.addRow(_bi("Site:", "สถานที่:"), self.ed_site)
-        form.addRow(_bi("Date:", "วันที่:"), self.ed_date)
-        form.addRow(_bi("Round:", "รอบที่:"), self.ed_round)
-        form.addRow(_bi("Result:", "ผลการแข่ง:"), self.cb_result)
-        form.addRow(_bi("Rules Profile:", "กติกา:"), self.cb_rules)
+        form.addRow(bi("Black Player (1st):", "ผู้เล่นดำ (เดินก่อน):"), self.ed_black)
+        form.addRow(bi("Red Player (2nd):", "ผู้เล่นแดง (เดินหลัง):"), self.ed_red)
+        form.addRow(bi("Event:", "รายการแข่งขัน:"), self.ed_event)
+        form.addRow(bi("Site:", "สถานที่:"), self.ed_site)
+        form.addRow(bi("Date:", "วันที่:"), self.ed_date)
+        form.addRow(bi("Round:", "รอบที่:"), self.ed_round)
+        form.addRow(bi("Result:", "ผลการแข่ง:"), self.cb_result)
+        form.addRow(bi("Rules Profile:", "กติกา:"), self.cb_rules)
         root.addLayout(form)
 
         btns = QDialogButtonBox(
@@ -530,6 +530,8 @@ class GameDataDialog(QDialog):
             black_name=self.ed_black.text().strip() or "Black",
             white_name=self.ed_red.text().strip() or "Red",
             tags=tags,
+            rules_profile=tags["RulesProfile"],
+            result=tags["Result"],
         )
         self.accept()
 
@@ -537,13 +539,31 @@ class GameDataDialog(QDialog):
 class _MiniVariationBoard(QWidget):
     """Read-only mini QPainter Thai Makhos board for VariationBoardDialog."""
 
-    def __init__(self, theme_name: str, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        theme_name: str,
+        parent: QWidget | None = None,
+        *,
+        board_theme: str = "wood",
+    ) -> None:
         super().__init__(parent)
         self._theme = get_theme(theme_name)
+        self._board_theme = str(board_theme or "wood").lower()
         self.state: State = initial_state()
         self.last_move: Move | None = None
         self.flipped: bool = False
         self.setMinimumSize(280, 280)
+
+    def _active_colors(self) -> tuple[QColor, QColor, QColor, QColor]:
+        if self._board_theme in BOARD_PALETTES:
+            l_hex, d_hex, fo_hex, fi_hex = BOARD_PALETTES[self._board_theme]
+            return QColor(l_hex), QColor(d_hex), QColor(fo_hex), QColor(fi_hex)
+        return (
+            QColor(self._theme.board_light),
+            QColor(self._theme.board_dark),
+            QColor(self._theme.board_frame_outer),
+            QColor(self._theme.board_frame_inner),
+        )
 
     def set_state(self, state: State, last_move: Move | None = None) -> None:
         self.state = state
@@ -556,12 +576,11 @@ class _MiniVariationBoard(QWidget):
         side = max(160, min(self.width(), self.height()) - 8)
         rect = QRectF((self.width() - side) / 2.0, (self.height() - side) / 2.0, side, side)
 
-        p.fillRect(rect.adjusted(-3, -3, 3, 3), QColor(self._theme.board_frame_outer))
-        p.fillRect(rect.adjusted(-1, -1, 1, 1), QColor(self._theme.board_frame_inner))
+        light_c, dark_c, frame_outer, frame_inner = self._active_colors()
+        p.fillRect(rect.adjusted(-3, -3, 3, 3), frame_outer)
+        p.fillRect(rect.adjusted(-1, -1, 1, 1), frame_inner)
 
         sq_sz = rect.width() / 8.0
-        light_c = QColor(self._theme.board_light)
-        dark_c = QColor(self._theme.board_dark)
         hl_c = QColor(self._theme.board_last_move)
         hl_c.setAlpha(135)
         coord_font = QFont("Consolas", max(7, int(sq_sz * 0.20)))
@@ -636,7 +655,10 @@ class VariationBoardDialog(QDialog):
         root.setContentsMargins(8, 8, 8, 8)
         root.setSpacing(6)
 
-        self.board_widget = _MiniVariationBoard(self.controller.get_settings().theme, self)
+        settings = self.controller.get_settings()
+        self.board_widget = _MiniVariationBoard(
+            settings.theme, self, board_theme=settings.board_theme
+        )
         root.addWidget(self.board_widget, 1)
 
         # Navigation bar: |< < > >| Flip Copy PV
@@ -656,9 +678,9 @@ class VariationBoardDialog(QDialog):
         b_last.clicked.connect(lambda: self._go_to_ply(len(self._states) - 1))
 
         self.lbl_ply = QLabel("", self)
-        self.btn_flip = QPushButton(_bi("Flip Board", "กลับกระดาน"), self)
+        self.btn_flip = QPushButton(bi("Flip Board", "กลับกระดาน"), self)
         self.btn_flip.clicked.connect(self._toggle_flip)
-        self.btn_copy_pv = QPushButton(_bi("Copy PV", "คัดลอก PV"), self)
+        self.btn_copy_pv = QPushButton(bi("Copy PV", "คัดลอก PV"), self)
         self.btn_copy_pv.clicked.connect(self._copy_pv)
 
         nav_row.addWidget(b_first)
@@ -675,7 +697,7 @@ class VariationBoardDialog(QDialog):
         self.pv_list = QListWidget(self)
         self.pv_list.setMaximumHeight(120)
         self.pv_list.setAlternatingRowColors(True)
-        self.pv_list.addItem(_bi("0. (Start Position)", "0. (ตำแหน่งเริ่มต้น)"))
+        self.pv_list.addItem(bi("0. (Start Position)", "0. (ตำแหน่งเริ่มต้น)"))
         for i, mv in enumerate(self._moves, start=1):
             mover = "B" if self._states[i - 1].turn == BLACK else "R"
             self.pv_list.addItem(f"{i}. [{mover}] {mv.notation}")
@@ -745,7 +767,7 @@ class AboutDialog(QDialog):
         title = QLabel(
             f"<h2 style='margin:0;'>MakhosArena v{ARENA_VERSION}</h2>"
             f"<p style='margin:4px 0 0 0;'>"
-            + _bi(
+            + bi(
                 "Native Qt6 / PySide6 Desktop Workstation for Thai Makhos (หมากฮอสไทย) — inspired by Arena Chess GUI 3.5.1.",
                 "โปรแกรมหมากฮอสไทยเดสก์ท็อปแบบ Native Qt6 / PySide6 — ออกแบบตามมาตรฐาน Arena Chess GUI 3.5.1",
             )
@@ -756,8 +778,8 @@ class AboutDialog(QDialog):
         root.addWidget(title)
 
         tabs = QTabWidget(self)
-        tabs.addTab(self._build_overview_tab(), _bi("Overview & Rules", "ภาพรวมและกติกา"))
-        tabs.addTab(self._build_shortcuts_tab(), _bi("Keyboard Shortcuts", "คีย์ลัด (Shortcuts)"))
+        tabs.addTab(self._build_overview_tab(), bi("Overview & Rules", "ภาพรวมและกติกา"))
+        tabs.addTab(self._build_shortcuts_tab(), bi("Keyboard Shortcuts", "คีย์ลัด (Shortcuts)"))
         root.addWidget(tabs, 1)
 
         btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, self)
@@ -771,7 +793,7 @@ class AboutDialog(QDialog):
         lay = QVBoxLayout(w)
         lay.setContentsMargins(8, 8, 8, 8)
         info = QLabel(
-            _bi(
+            bi(
                 "<b>Thai Makhos Rules Engine (makhos_arena.core):</b><br>"
                 "• 8×8 board, 32 playable dark squares (1–32), 8 pieces per side.<br>"
                 "• <b>Black</b> moves first (squares 25–32 -> 1–4); <b>Red</b> moves second (squares 1–8 -> 29–32).<br>"
@@ -780,7 +802,7 @@ class AboutDialog(QDialog):
                 "• Reaching the promotion row crowns immediately and ends the turn.<br>"
                 "• Rules profiles: <code>project</code> (80-ply + 3-fold), <code>invincible2</code> (clockless + 3-fold), "
                 "<code>tca2025</code> (32-ply king-only draw).<br><br>"
-                "<b>Supported Engine Protocols:</b> Makhos-UCI (Freed V2), TCI v1 (MakHosFish), Python GauntletAdapter.<br>"
+                "<b>Supported Engine Protocols:</b> Makhos-UCI (Freed V3.1 / V2), TCI v1 (MakHosFish), Python GauntletAdapter.<br>"
                 "<b>Credits:</b> Built for the Thai Makhos engine community with PySide6 Qt6.",
                 "<b>เอนจินกติกาหมากฮอสไทย (makhos_arena.core):</b><br>"
                 "• กระดาน 8×8 ใช้ 32 ช่องสีเข้ม (เลข 1–32) ฝั่งละ 8 ตัว<br>"
@@ -790,7 +812,7 @@ class AboutDialog(QDialog):
                 "• เมื่อเดินถึงแถวเข้าฮอส จะกลายเป็นฮอสและจบตาทันที<br>"
                 "• รองรับกติกา: <code>project</code> (80-ply + เดินซ้ำ 3 ครั้ง), <code>invincible2</code> (ไม่นับนาฬิกา), "
                 "<code>tca2025</code> (ฮอสล้วน 32-ply)<br><br>"
-                "<b>โปรโตคอลเอนจินที่รองรับ:</b> Makhos-UCI (Freed V2), TCI v1 (MakHosFish), Python GauntletAdapter<br>"
+                "<b>โปรโตคอลเอนจินที่รองรับ:</b> Makhos-UCI (Freed V3.1 / V2), TCI v1 (MakHosFish), Python GauntletAdapter<br>"
                 "<b>เครดิต:</b> พัฒนาด้วย PySide6 Qt6 สำหรับชุมชนหมากฮอสไทยและการทดสอบเอนจิน",
             ),
             w,
@@ -802,25 +824,25 @@ class AboutDialog(QDialog):
 
     def _build_shortcuts_tab(self) -> QWidget:
         shortcuts = [
-            ("Ctrl+N", _bi("New Game", "เริ่มเกมใหม่")),
-            ("F3 / F2 / Ctrl+F2", _bi("Open / Save / Save As PDN", "เปิด / บันทึก / บันทึกเป็น PDN")),
-            ("Ctrl+P", _bi("Open PDN/PGN Game List", "เปิดฐานข้อมูล PDN/PGN")),
-            ("F5 / Shift+F6", _bi("Copy / Paste PDN", "คัดลอก / วาง PDN")),
-            ("Ctrl+F6 / F6", _bi("Copy / Paste FEN", "คัดลอก / วาง FEN")),
-            ("Ctrl+B", _bi("Set-up a Position (Board Editor)", "จัดวางตัวหมาก (Board Editor)")),
-            ("Ctrl+L / Ctrl+U", _bi("Adjust Level / Infinite Mode", "ตั้งค่าระดับเวลา / ไม่จำกัดเวลา")),
-            ("Ctrl+Z / Ctrl+D", _bi("Move Now! / Demo Mode", "เดินทันที / โหมดสาธิต")),
-            ("F11", _bi("Engine Management", "จัดการเอนจิน")),
-            ("Ctrl+1 .. Ctrl+4", _bi("Configure Engine Slot 1..4", "ตั้งค่าตัวเลือกเอนจินช่อง 1..4")),
-            ("Shift+Ctrl+A", _bi("Automatic Game Analysis", "วิเคราะห์เกมอัตโนมัติ")),
-            ("F9", _bi("Tournament / Gauntlet / SPRT", "ทัวร์นาเมนต์ / Gauntlet / SPRT")),
-            ("F4", _bi("Engine Debug / Log Console", "คอนโซลดีบักเอนจิน")),
-            ("F7 / F8", _bi("Appearance / Game Data", "รูปลักษณ์และสี / ข้อมูลเกม")),
-            ("F12 / Ctrl+F12", _bi("Flip Board / Variation Board", "กลับด้านกระดาน / กระดานแยกย่อย")),
-            ("Shift+F1", _bi("About MakhosArena", "เกี่ยวกับ MakhosArena")),
+            ("Ctrl+N", bi("New Game", "เริ่มเกมใหม่")),
+            ("F3 / F2 / Ctrl+F2", bi("Open / Save / Save As PDN", "เปิด / บันทึก / บันทึกเป็น PDN")),
+            ("Ctrl+P", bi("Open PDN/PGN Game List", "เปิดฐานข้อมูล PDN/PGN")),
+            ("F5 / Shift+F6", bi("Copy / Paste PDN", "คัดลอก / วาง PDN")),
+            ("Ctrl+F6 / F6", bi("Copy / Paste FEN", "คัดลอก / วาง FEN")),
+            ("Ctrl+B", bi("Set-up a Position (Board Editor)", "จัดวางตัวหมาก (Board Editor)")),
+            ("Ctrl+L / Ctrl+U", bi("Adjust Level / Infinite Mode", "ตั้งค่าระดับเวลา / ไม่จำกัดเวลา")),
+            ("Ctrl+Z / Ctrl+D", bi("Move Now! / Demo Mode", "เดินทันที / โหมดสาธิต")),
+            ("F11", bi("Engine Management", "จัดการเอนจิน")),
+            ("Ctrl+1 .. Ctrl+4", bi("Configure Engine Slot 1..4", "ตั้งค่าตัวเลือกเอนจินช่อง 1..4")),
+            ("Shift+Ctrl+A", bi("Automatic Game Analysis", "วิเคราะห์เกมอัตโนมัติ")),
+            ("F9", bi("Tournament / Gauntlet / SPRT", "ทัวร์นาเมนต์ / Gauntlet / SPRT")),
+            ("F4", bi("Engine Debug / Log Console", "คอนโซลดีบักเอนจิน")),
+            ("F7 / F8", bi("Appearance / Game Data", "รูปลักษณ์และสี / ข้อมูลเกม")),
+            ("F12 / Ctrl+F12", bi("Flip Board / Variation Board", "กลับด้านกระดาน / กระดานแยกย่อย")),
+            ("Shift+F1", bi("About MakhosArena", "เกี่ยวกับ MakhosArena")),
         ]
         table = QTableWidget(len(shortcuts), 2, self)
-        table.setHorizontalHeaderLabels([_bi("Shortcut", "คีย์ลัด"), _bi("Action", "คำสั่ง")])
+        table.setHorizontalHeaderLabels([bi("Shortcut", "คีย์ลัด"), bi("Action", "คำสั่ง")])
         table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         table.setAlternatingRowColors(True)
         table.verticalHeader().setVisible(False)

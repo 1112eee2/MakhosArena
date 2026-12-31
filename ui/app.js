@@ -19,7 +19,8 @@
     wsReconnectTimer: null,
     activeWorkspace: 'play',
     engines: [],
-    overrides: { hash_mb: 64, threads: 1, own_book: false, tb_dir: '', isa_tier: 'auto' },
+    overrides: { enabled: false, hash_mb: 64, threads: 1, own_book: false, tb_dir: '', isa_tier: 'auto' },
+    loadedUiTheme: 'dark',
     settings: {
       ui_theme: 'dark',
       board_theme: 'wood',
@@ -63,6 +64,8 @@
       black_ms: 60000,
       white_ms: 60000,
       thinking: false,
+      matchReqGen: 0,
+      engineMoveAbort: null,
       autoplayTimer: null,
       clockTimer: null,
       lastTickAt: null,
@@ -92,6 +95,7 @@
       turn: 'black',
       reversible_plies: 0,
       brush: BLACK_MAN,
+      valid: true,
     },
 
     editingEngineId: null,
@@ -109,11 +113,14 @@
     if (el) el.textContent = msg;
   }
 
-  async function api(method, path, body) {
+  async function api(method, path, body, extraOpts) {
     const opts = { method, headers: {} };
     if (body !== undefined) {
       opts.headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(body);
+    }
+    if (extraOpts && extraOpts.signal) {
+      opts.signal = extraOpts.signal;
     }
     const resp = await fetch(path, opts);
     const text = await resp.text();
@@ -124,7 +131,10 @@
       data = { raw: text };
     }
     if (!resp.ok) {
-      throw new Error(data.error || data.detail || `HTTP ${resp.status}`);
+      const err = new Error(data.error || data.detail || `HTTP ${resp.status}`);
+      err.status = resp.status;
+      err.data = data;
+      throw err;
     }
     return data;
   }
@@ -460,6 +470,15 @@
       let compact = scoreText;
       if (!compact || /^[+-]?\d+\.\d\d$/.test(compact)) {
         compact = `${num > 0 ? '+' : ''}${(num / 100).toFixed(1)}`;
+      } else if (/^[+-]?M\d+$/i.test(compact)) {
+        const absM = compact.replace(/^[+-]/, '');
+        compact = num < 0 ? `-${absM}` : absM;
+      } else if (/^TB[+-]?\d+$/i.test(compact)) {
+        const val = parseInt(compact.slice(2), 10);
+        if (!Number.isNaN(val) && val !== 0) {
+          const signed = num < 0 ? -Math.abs(val) : Math.abs(val);
+          compact = `TB${signed > 0 ? '+' : ''}${signed}`;
+        }
       }
       lbl.textContent = compact;
       lbl.classList.toggle('top-cap', num < 0);
@@ -522,6 +541,7 @@
     stopAutoplay();
     const clamped = Math.max(0, Math.min(ply, state.game.states.length - 1));
     state.game.viewPly = clamped;
+    if (mainBoard) mainBoard.setPvArrows([]);
     renderMainGame();
     restartActiveAnalysisSlots();
   }
@@ -557,24 +577,38 @@
   // ---------------------------------------------------------------------------
   // Game Actions & Engine Move Loop
   // ---------------------------------------------------------------------------
-  async function startNewGame(customFen) {
+  async function startNewGame(customFen, reversiblePlies) {
     stopMatchLoop();
     stopAutoplay();
+    readMatchSettingsFromUI();
     const rules_profile = $('play-rules').value || 'project';
     const baseMs = Math.max(5, Number($('play-base-sec').value) || 60) * 1000;
     state.match.black_ms = baseMs;
     state.match.white_ms = baseMs;
     state.game.black_name = playerLabel($('play-black-player').value);
     state.game.white_name = playerLabel($('play-white-player').value);
+    const payload = {
+      rules_profile,
+      fen: customFen || undefined,
+      black_name: state.game.black_name,
+      white_name: state.game.white_name,
+    };
+    if (reversiblePlies !== undefined && reversiblePlies !== null) {
+      payload.reversible_plies = Math.max(0, Number(reversiblePlies) || 0);
+    }
     try {
-      const data = await api('POST', '/api/game/new', {
-        rules_profile,
-        fen: customFen || undefined,
-        black_name: state.game.black_name,
-        white_name: state.game.white_name,
-      });
+      const data = await api('POST', '/api/game/new', payload);
       applyServerGameState(data, { resetTimeline: !data.states, restartAnalysis: true });
       mainBoard.setPvArrows([]);
+      // In Human vs Engine mode with human playing the current side, stay armed so first move gets an engine reply
+      if (
+        state.match.mode === 'human_engine'
+        && (state.match.black_player !== 'human' || state.match.white_player !== 'human')
+        && currentSideController(state.game.turn) === 'human'
+      ) {
+        state.match.active = true;
+        startClockTimer();
+      }
       setStatus(`New game started (${rules_profile})`);
     } catch (err) {
       setStatus(`Failed to start new game: ${err.message}`);
@@ -583,11 +617,17 @@
 
   async function submitHumanMove(mv) {
     if (!isViewingLatest() || state.game.terminal || state.match.thinking) return;
+    const movedTurn = state.game.turn;
     try {
       const data = await api('POST', '/api/game/move', {
         notation: mv.notation,
         path: mv.path,
       });
+      if (state.match.active && state.match.tc_mode === 'fischer') {
+        if (movedTurn === 'black') state.match.black_ms += state.match.inc_ms;
+        else state.match.white_ms += state.match.inc_ms;
+        state.match.lastTickAt = performance.now();
+      }
       playSoundForMove(mv, data.terminal);
       mainBoard.setPvArrows([]);
       applyServerGameState(data, { restartAnalysis: true });
@@ -619,6 +659,31 @@
     state.game.white_name = playerLabel(state.match.white_player);
   }
 
+  function onPlaySetupChanged() {
+    readMatchSettingsFromUI();
+    if (state.match.mode === 'analysis') {
+      stopMatchLoop();
+      return;
+    }
+    if (state.match.mode === 'human_engine') {
+      const hasEngine = state.match.black_player !== 'human' || state.match.white_player !== 'human';
+      state.match.active = hasEngine;
+      if (hasEngine && !state.match.clockTimer) {
+        startClockTimer();
+      }
+      renderMainGame();
+      if (hasEngine && !state.game.terminal && currentSideController(state.game.turn) !== 'human') {
+        maybeTriggerEngineTurn();
+      }
+      return;
+    }
+    if (state.match.active) {
+      stopMatchLoop();
+      return;
+    }
+    renderMainGame();
+  }
+
   function startClockTimer() {
     if (state.match.clockTimer) clearInterval(state.match.clockTimer);
     state.match.lastTickAt = performance.now();
@@ -636,6 +701,13 @@
   }
 
   function stopMatchLoop() {
+    state.match.matchReqGen += 1;
+    if (state.match.engineMoveAbort) {
+      try {
+        state.match.engineMoveAbort.abort();
+      } catch (_) {}
+      state.match.engineMoveAbort = null;
+    }
     state.match.active = false;
     state.match.thinking = false;
     if (state.match.clockTimer) {
@@ -665,6 +737,10 @@
     const ctrl = currentSideController(state.game.turn);
     if (!ctrl || ctrl === 'human') return;
 
+    const reqGen = ++state.match.matchReqGen;
+    const movedTurn = state.game.turn;
+    const abortCtrl = new AbortController();
+    state.match.engineMoveAbort = abortCtrl;
     state.match.thinking = true;
     renderMainGame();
     setStatus(`${playerLabel(ctrl)} calculating`);
@@ -685,16 +761,30 @@
     }
 
     const t0 = performance.now();
+    const timerWasRunning = Boolean(state.match.clockTimer);
     try {
-      const res = await api('POST', '/api/game/engine-move', payload);
-      const elapsed = Math.round(performance.now() - t0);
+      const res = await api('POST', '/api/game/engine-move', payload, { signal: abortCtrl.signal });
+      if (state.match.engineMoveAbort === abortCtrl) state.match.engineMoveAbort = null;
+      if (reqGen !== state.match.matchReqGen || res.stale) {
+        return;
+      }
       if (state.match.tc_mode === 'fischer') {
-        if (state.game.turn === 'black') state.match.black_ms = Math.max(0, state.match.black_ms - elapsed + state.match.inc_ms);
-        else state.match.white_ms = Math.max(0, state.match.white_ms - elapsed + state.match.inc_ms);
+        const now = performance.now();
+        const remDt = timerWasRunning
+          ? Math.max(0, now - (state.match.lastTickAt || now))
+          : Math.round(now - t0);
+        state.match.lastTickAt = now;
+        if (movedTurn === 'black') {
+          state.match.black_ms = Math.max(0, state.match.black_ms - remDt) + state.match.inc_ms;
+        } else {
+          state.match.white_ms = Math.max(0, state.match.white_ms - remDt) + state.match.inc_ms;
+        }
       }
       state.match.thinking = false;
       playSoundForMove(res.played_move, res.terminal);
-      if (res.eval_cp !== null && res.eval_cp !== undefined) setEvalBar(res.eval_cp);
+      if (res.eval_cp !== null && res.eval_cp !== undefined) {
+        setEvalBar(res.eval_cp, res.score_text_first_mover || res.score_text);
+      }
       applyServerGameState(res, { restartAnalysis: true });
       setStatus(`${playerLabel(ctrl)} played ${res.played_move ? res.played_move.notation : ''}`);
       if (state.match.active && !res.terminal) {
@@ -703,6 +793,10 @@
         stopMatchLoop();
       }
     } catch (err) {
+      if (state.match.engineMoveAbort === abortCtrl) state.match.engineMoveAbort = null;
+      if ((err && err.name === 'AbortError') || reqGen !== state.match.matchReqGen || (err && err.status === 409)) {
+        return;
+      }
       state.match.thinking = false;
       state.match.active = false;
       renderMainGame();
@@ -803,17 +897,34 @@
     }
   }
 
-  function saveCurrentComment() {
+  async function saveCurrentComment() {
     const idx = state.game.viewPly - 1;
     if (idx < 0 || !state.game.moves[idx]) {
       setStatus('Select a played move in Notation first.');
       return;
     }
-    state.game.moves[idx].comment = $('move-comment-input').value.trim();
-    state.game.moves[idx].nag = $('move-nag-select').value;
-    renderMoveList();
-    renderCharts();
-    setStatus(`Saved note on ply ${idx + 1}`);
+    const comment = $('move-comment-input').value.trim();
+    const nag = $('move-nag-select').value;
+    const prevViewPly = state.game.viewPly;
+    try {
+      const res = await api('POST', '/api/game/annotate-move', {
+        ply: idx + 1,
+        comment,
+        nag,
+      });
+      if (res.moves) {
+        state.game.moves = res.moves;
+      } else {
+        state.game.moves[idx].comment = comment;
+        state.game.moves[idx].nag = nag;
+      }
+      state.game.viewPly = prevViewPly;
+      renderMoveList();
+      renderCharts();
+      setStatus(`Saved note on ply ${idx + 1}`);
+    } catch (err) {
+      setStatus(`Failed to save note: ${err.message}`);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -834,6 +945,7 @@
         slot,
         engine_id: engId,
         fen: snap.fen,
+        ply: state.game.viewPly,
         multipv,
         rules_profile: state.game.rules_profile,
       });
@@ -847,6 +959,9 @@
   async function stopAnalysisSlot(slot) {
     state.analysis[slot].running = false;
     state.analysis[slot].meta = 'Stopped';
+    if (slot === 1 && mainBoard) {
+      mainBoard.setPvArrows([]);
+    }
     renderAnalysisSlot(slot);
     try {
       await api('POST', '/api/analysis/stop', { slot });
@@ -875,7 +990,7 @@
   function handleAnalysisInfo(msg) {
     const slot = Number(msg.slot) || 1;
     const s = state.analysis[slot];
-    if (!s) return;
+    if (!s || !s.running) return;
     const mpv = Number(msg.multipv) || 1;
     s.lines[mpv] = msg;
     const nps = msg.nps ? `${formatCompactInt(msg.nps)} nps` : '0 nps';
@@ -885,7 +1000,7 @@
 
     if (slot === 1 && mpv === 1) {
       if (msg.eval_first_mover_cp !== null && msg.eval_first_mover_cp !== undefined) {
-        setEvalBar(msg.eval_first_mover_cp, msg.score_text);
+        setEvalBar(msg.eval_first_mover_cp, msg.score_text_first_mover || msg.score_text);
       }
       if (msg.pv_first_path && msg.pv_first_path.length >= 2) {
         mainBoard.setPvArrows([{ path: msg.pv_first_path, color: '#c89b3c' }]);
@@ -918,8 +1033,31 @@
   // Protocol Debug Console
   // ---------------------------------------------------------------------------
   function appendConsoleLog(entry) {
+    if (entry && entry.seq !== undefined) {
+      const dup = state.consoleLogs.some(
+        (l) => l.seq === entry.seq && l.engine_id === entry.engine_id && l.slot === entry.slot
+      );
+      if (dup) return;
+    }
     state.consoleLogs.push(entry);
     if (state.consoleLogs.length > 600) state.consoleLogs.shift();
+    renderConsoleLogs();
+  }
+
+  async function loadConsoleHistoryForSelected() {
+    const engId = $('console-engine-select').value;
+    if (!engId) {
+      renderConsoleLogs();
+      return;
+    }
+    try {
+      const res = await api('GET', `/api/engines/${encodeURIComponent(engId)}/console?limit=200`);
+      if (Array.isArray(res.logs)) {
+        for (const entry of res.logs) {
+          appendConsoleLog(entry);
+        }
+      }
+    } catch (_) {}
     renderConsoleLogs();
   }
 
@@ -934,8 +1072,9 @@
       return true;
     });
     box.innerHTML = lines.map((l) => {
-      const cls = l.direction === 'tx' ? 'console-in' : 'console-out';
-      const arrow = l.direction === 'tx' ? '>>' : '<<';
+      const isOut = l.direction === 'tx' || l.direction === 'out';
+      const cls = isOut ? 'console-in' : 'console-out';
+      const arrow = isOut ? '>>' : '<<';
       return `<div class="${cls}">[${escapeHtml(l.engine_id || 'sys')}] ${arrow} ${escapeHtml(l.line || '')}</div>`;
     }).join('');
     box.scrollTop = box.scrollHeight;
@@ -948,7 +1087,8 @@
     $('console-raw-input').value = '';
     try {
       const res = await api('POST', `/api/engines/${encodeURIComponent(engId)}/raw`, { command: cmd });
-      if (res.lines) {
+      const wsConnected = state.ws && state.ws.readyState === WebSocket.OPEN;
+      if (!wsConnected && res.lines) {
         for (const line of res.lines) {
           appendConsoleLog({ engine_id: engId, direction: 'rx', line });
         }
@@ -979,6 +1119,7 @@
 
   function renderOverridesForm() {
     const ov = state.overrides;
+    if ($('ov-enabled')) $('ov-enabled').checked = Boolean(ov.enabled);
     $('ov-hash').value = ov.hash_mb ?? 64;
     $('ov-threads').value = ov.threads ?? 1;
     $('ov-isa').value = ov.isa_tier || 'auto';
@@ -1139,7 +1280,10 @@
       else newOpts[k] = rawV;
     });
     try {
-      await api('PUT', `/api/engines/${encodeURIComponent(id)}`, { options: newOpts });
+      await api('PUT', `/api/engines/${encodeURIComponent(id)}`, {
+        options: newOpts,
+        replace_options: true,
+      });
       $('eng-opts-backdrop').hidden = true;
       await loadEnginesAndOverrides();
       setStatus(`Saved options for ${eng.name}`);
@@ -1186,6 +1330,7 @@
 
   async function saveOverrides() {
     const payload = {
+      enabled: $('ov-enabled') ? $('ov-enabled').checked : false,
       hash_mb: Number($('ov-hash').value) || 64,
       threads: Number($('ov-threads').value) || 1,
       isa_tier: $('ov-isa').value || 'auto',
@@ -1195,6 +1340,7 @@
     try {
       const res = await api('PUT', '/api/overrides', payload);
       state.overrides = res.overrides;
+      renderOverridesForm();
       setStatus('Saved global tournament overrides');
     } catch (err) {
       setStatus(`Could not save overrides: ${err.message}`);
@@ -1316,6 +1462,19 @@
   }
 
   function handleTournamentUpdate(msg) {
+    if (msg.event === 'tournament_live_move') {
+      if (state.activeTournament && (!state.activeTournamentId || state.activeTournamentId === msg.tid) && msg.live_game) {
+        const live = Array.isArray(state.activeTournament.live_games)
+          ? [...state.activeTournament.live_games]
+          : [];
+        const key = msg.live_game.game_key;
+        const existingIdx = key ? live.findIndex((g) => g.game_key === key) : -1;
+        if (existingIdx >= 0) live[existingIdx] = msg.live_game;
+        else live.push(msg.live_game);
+        state.activeTournament.live_games = live;
+      }
+      return;
+    }
     const t = msg.tournament || msg;
     if (!t || !t.id) return;
     if (!state.activeTournamentId || state.activeTournamentId === t.id) {
@@ -1372,6 +1531,8 @@
       const span = Math.max(0.001, sprt.upper_bound - sprt.lower_bound);
       const frac = Math.max(0, Math.min(1, (sprt.llr - sprt.lower_bound) / span));
       $('t-llr-fill').style.width = `${(frac * 100).toFixed(1)}%`;
+    } else {
+      $('t-llr-fill').style.width = '50%';
     }
 
     const gb = $('t-games-body');
@@ -1380,7 +1541,7 @@
     games.forEach((g, idx) => {
       const tr = document.createElement('tr');
       tr.innerHTML = `
-        <td>${g.index ?? (games.length - idx)}</td>
+        <td>${g.round ?? g.index ?? (games.length - idx)}</td>
         <td>${g.pair_index ?? 0}</td>
         <td>${escapeHtml(g.black)}</td>
         <td>${escapeHtml(g.white)}</td>
@@ -1500,6 +1661,7 @@
     try {
       const res = await api('POST', '/api/pgn/open', { pgn: state.db.rawPgn, index: idx });
       stopMatchLoop();
+      if (mainBoard) mainBoard.setPvArrows([]);
       $('play-mode').value = 'analysis';
       state.match.mode = 'analysis';
       applyServerGameState(res, { restartAnalysis: true });
@@ -1604,27 +1766,40 @@
         turn: $('ed-turn').value,
         reversible_plies: Number($('ed-rev-plies').value) || 0,
       });
+      state.editor.valid = Boolean(res.valid);
       $('ed-fen-output').value = res.fen || '';
       const b = $('ed-validity-badge');
       b.textContent = res.valid ? `Valid (${res.legal_count} legal)` : (res.error || 'Invalid');
       b.className = 'tag ' + (res.valid ? 'pass' : 'fail');
     } catch (err) {
+      state.editor.valid = false;
       $('ed-validity-badge').textContent = err.message;
       $('ed-validity-badge').className = 'tag fail';
     }
   }
 
   async function applyEditorPositionToPlay() {
+    await validateEditorPosition();
+    if (!state.editor.valid) {
+      setStatus('Cannot send an invalid position to the board.');
+      return;
+    }
     const fen = $('ed-fen-output').value.trim();
     if (!fen) return;
-    await startNewGame(fen);
+    const revPlies = Math.max(0, Number($('ed-rev-plies').value) || 0);
+    await startNewGame(fen, revPlies);
     switchWorkspace('play');
   }
 
   async function loadSettingsFromServer() {
     try {
       const res = await api('GET', '/api/settings');
-      if (res.settings) Object.assign(state.settings, res.settings);
+      if (res.settings) {
+        Object.assign(state.settings, res.settings);
+        if (res.settings.ui_theme === 'light' || res.settings.ui_theme === 'dark') {
+          state.loadedUiTheme = res.settings.ui_theme;
+        }
+      }
     } catch (_) {}
     // Allow URL query overrides (e.g. ?theme=light&lang=en&ws=database)
     const params = new URLSearchParams(location.search);
@@ -1638,8 +1813,9 @@
   }
 
   async function saveSettingsToServer() {
+    const selectedUiTheme = $('set-ui-theme').value;
     state.settings = {
-      ui_theme: $('set-ui-theme').value,
+      ui_theme: selectedUiTheme,
       board_theme: $('set-board-theme').value,
       language: $('set-language').value,
       sounds: $('set-sounds').checked,
@@ -1647,8 +1823,19 @@
       show_arrows: $('set-arrows').checked,
     };
     applySettings();
+    const patch = {
+      board_theme: state.settings.board_theme,
+      language: state.settings.language,
+      sounds: state.settings.sounds,
+      show_coords: state.settings.show_coords,
+      show_arrows: state.settings.show_arrows,
+    };
+    if (selectedUiTheme !== state.loadedUiTheme) {
+      patch.ui_theme = selectedUiTheme;
+    }
     try {
-      await api('PUT', '/api/settings', state.settings);
+      await api('PUT', '/api/settings', patch);
+      if (patch.ui_theme) state.loadedUiTheme = selectedUiTheme;
       setStatus('Saved preferences');
     } catch (err) {
       setStatus(`Could not save preferences: ${err.message}`);
@@ -1704,15 +1891,22 @@
     });
   }
 
-  function toggleTheme() {
+  async function toggleTheme() {
     state.settings.ui_theme = state.settings.ui_theme === 'dark' ? 'light' : 'dark';
+    state.loadedUiTheme = state.settings.ui_theme;
     applySettings();
+    try {
+      await api('PUT', '/api/settings', { ui_theme: state.settings.ui_theme });
+    } catch (_) {}
   }
 
-  function toggleLanguage() {
+  async function toggleLanguage() {
     state.settings.language = state.settings.language === 'th' ? 'en' : 'th';
     applySettings();
     renderEngineDropdowns();
+    try {
+      await api('PUT', '/api/settings', { language: state.settings.language });
+    } catch (_) {}
   }
 
   // ---------------------------------------------------------------------------
@@ -1730,6 +1924,9 @@
     $('btn-theme-toggle').addEventListener('click', toggleTheme);
     $('btn-cmd-palette').addEventListener('click', openCommandPalette);
 
+    $('play-mode').addEventListener('change', onPlaySetupChanged);
+    $('play-black-player').addEventListener('change', onPlaySetupChanged);
+    $('play-white-player').addEventListener('change', onPlaySetupChanged);
     $('play-tc-mode').addEventListener('change', () => {
       const m = $('play-tc-mode').value;
       $('tc-movetime-row').hidden = m !== 'movetime';
@@ -1759,11 +1956,15 @@
 
     $('btn-save-comment').addEventListener('click', saveCurrentComment);
     $('btn-copy-fen').addEventListener('click', async () => {
-      await navigator.clipboard.writeText($('play-fen-input').value);
-      setStatus('FEN copied to clipboard');
+      try {
+        await navigator.clipboard.writeText($('play-fen-input').value);
+        setStatus('FEN copied to clipboard');
+      } catch (err) {
+        setStatus(`Could not copy FEN: ${err.message}`);
+      }
     });
     $('btn-load-fen').addEventListener('click', () => startNewGame($('play-fen-input').value.trim()));
-    $('console-engine-select').addEventListener('change', renderConsoleLogs);
+    $('console-engine-select').addEventListener('change', loadConsoleHistoryForSelected);
     $('console-filter').addEventListener('input', renderConsoleLogs);
     $('btn-console-clear').addEventListener('click', () => { state.consoleLogs = []; renderConsoleLogs(); });
     $('btn-console-send').addEventListener('click', sendConsoleCommand);
@@ -1851,6 +2052,15 @@
         openCommandPalette();
         return;
       }
+      const modalOpen = !$('cmd-palette-backdrop').hidden || !$('eng-opts-backdrop').hidden;
+      if (modalOpen) {
+        if (e.key === 'Escape') {
+          closeCommandPalette();
+          $('eng-opts-backdrop').hidden = true;
+        }
+        return;
+      }
+      if (state.activeWorkspace !== 'play') return;
       const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
 

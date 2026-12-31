@@ -2,8 +2,14 @@
 """PyInstaller specification for MakhosArena native Qt6 Windows GUI executable."""
 
 from pathlib import Path
+import sys
+
+from PyInstaller.utils.hooks import collect_submodules
 
 ROOT = Path(SPECPATH).resolve()
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
 ICON_PATH = ROOT / "assets" / "makhos_arena.ico"
 
 datas = [
@@ -12,57 +18,22 @@ datas = [
 if ICON_PATH.is_file():
     datas.append((str(ICON_PATH), "assets"))
 
-hiddenimports = [
-    "makhos_arena",
-    "makhos_arena.cli",
-    "makhos_arena.desktop",
-    "makhos_arena.session",
-    "makhos_arena.server",
-    "makhos_arena.core",
-    "makhos_arena.pdn",
-    "makhos_arena.openings",
-    "makhos_arena.stats",
-    "makhos_arena.analysis",
-    "makhos_arena.config",
-    "makhos_arena.presets",
-    "makhos_arena.engines",
-    "makhos_arena.engines.base",
-    "makhos_arena.engines.uci",
-    "makhos_arena.engines.tci",
-    "makhos_arena.engines.adapter_driver",
-    "makhos_arena.engines.manager",
-    "makhos_arena.tournament",
-    "makhos_arena.tournament.store",
-    "makhos_arena.tournament.runner",
-    "makhos_arena.gui",
-    "makhos_arena.gui.theme",
-    "makhos_arena.gui.i18n",
-    "makhos_arena.gui.bridge",
-    "makhos_arena.gui.board_widget",
-    "makhos_arena.gui.clocks_widget",
-    "makhos_arena.gui.movelist_widget",
-    "makhos_arena.gui.engine_dock",
-    "makhos_arena.gui.main_window",
-    "makhos_arena.gui.dialogs",
-    "makhos_arena.gui.dialogs.appearance_dialog",
-    "makhos_arena.gui.dialogs.debug_log",
-    "makhos_arena.gui.dialogs.engine_manager",
-    "makhos_arena.gui.dialogs.levels_dialog",
-    "makhos_arena.gui.dialogs.pdn_browser",
-    "makhos_arena.gui.dialogs.setup_position",
-    "makhos_arena.gui.dialogs.tournament_dialog",
-    "PySide6.QtCore",
-    "PySide6.QtGui",
-    "PySide6.QtWidgets",
-    "PySide6.QtSvg",
-    "aiohttp",
-    "aiohttp.web",
-    "multidict",
-    "yarl",
-    "frozenlist",
-    "aiosignal",
-    "propcache",
-]
+hiddenimports = sorted(
+    set(collect_submodules("makhos_arena"))
+    | {
+        "PySide6.QtCore",
+        "PySide6.QtGui",
+        "PySide6.QtWidgets",
+        "PySide6.QtSvg",
+        "aiohttp",
+        "aiohttp.web",
+        "multidict",
+        "yarl",
+        "frozenlist",
+        "aiosignal",
+        "propcache",
+    }
+)
 
 excludes = [
     "tkinter",
@@ -140,6 +111,43 @@ a = Analysis(
     noarchive=False,
     optimize=1,
 )
+
+# Prune avoidable PySide6 bloat while preserving Qt6Core/Gui/Widgets/Svg,
+# platforms/qwindows.dll, platforms/qoffscreen.dll, styles/, and imageformats/.
+_EXCLUDED_BINARY_NAMES = {
+    "opengl32sw.dll",        # ~19.7 MB software OpenGL fallback, unused by 2D QPainter
+    "qt6network.dll",        # ~1.7 MB QtNetwork binary (already excluded at Python level)
+    "qtnetwork.pyd",
+    "qtuiotouchplugin.dll",  # Generic TUIO network plugin (only consumer of Qt6Network.dll)
+}
+
+
+def _keep_binary(entry) -> bool:
+    dest = str(entry[0]).replace("\\", "/").lower()
+    src = str(entry[1]).replace("\\", "/").lower()
+    name = Path(dest).name
+    if name in _EXCLUDED_BINARY_NAMES:
+        return False
+    if name.startswith("qt6network.") or name.startswith("libqt6network."):
+        return False
+    if "pyside6/translations/" in dest or "pyside6/translations/" in src:
+        return False
+    return True
+
+
+def _keep_data(entry) -> bool:
+    dest = str(entry[0]).replace("\\", "/").lower()
+    src = str(entry[1]).replace("\\", "/").lower()
+    # App uses custom makhos_arena/gui/i18n.py; Qt .qm translations (~6.8 MB) are unused.
+    if "pyside6/translations/" in dest or "pyside6/translations/" in src:
+        return False
+    if dest.endswith(".qm"):
+        return False
+    return True
+
+
+a.binaries = type(a.binaries)(entry for entry in a.binaries if _keep_binary(entry))
+a.datas = type(a.datas)(entry for entry in a.datas if _keep_data(entry))
 
 pyz = PYZ(a.pure)
 

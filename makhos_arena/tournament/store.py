@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import logging
 import os
 from pathlib import Path
 import threading
 from typing import Any
 
 from ..config import DEFAULT_DATA_DIR, atomic_write_json, atomic_write_text, read_json
+
+logger = logging.getLogger(__name__)
 
 
 class TournamentStore:
@@ -89,8 +92,9 @@ class TournamentStore:
                     continue
                 try:
                     games.append(json.loads(raw))
-                except json.JSONDecodeError:
+                except json.JSONDecodeError as exc:
                     # Ignore a partial trailing line after a hard power loss
+                    logger.warning("Skipping corrupt JSONL line in %s: %s", games_path, exc)
                     continue
             return games
 

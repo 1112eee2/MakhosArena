@@ -27,6 +27,26 @@ from ..core import (
     legal_moves,
 )
 
+GLOBAL_OVERRIDE_TB_KEYS: tuple[str, ...] = (
+    "clocklesstbdir",
+    "syzygypath",
+    "tbdir",
+    "egbbpath",
+    "tablebasepath",
+)
+GLOBAL_OVERRIDE_EVAL_KEYS: tuple[str, ...] = (
+    "nnuefile",
+    "evalfile",
+)
+GLOBAL_OVERRIDE_OPTION_KEYS: tuple[str, ...] = (
+    "threads",
+    "hash",
+    "ownbook",
+    "rules",
+    *GLOBAL_OVERRIDE_EVAL_KEYS,
+    *GLOBAL_OVERRIDE_TB_KEYS,
+)
+
 
 class EngineError(Exception):
     """Base error raised by engine drivers."""
@@ -193,9 +213,11 @@ class DebugEntry:
     ts: float
     direction: str  # "in" | "out" | "err" | "sys"
     line: str
+    seq: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "seq": self.seq,
             "ts": round(self.ts, 3),
             "direction": self.direction,
             "line": self.line,
@@ -282,7 +304,7 @@ def parse_info_line(
         return None
     tokens = stripped.split()
     if len(tokens) >= 2 and tokens[1] == "string":
-        # Check for Freed WDL / TB provenance strings
+        # Check for Freed WDL / SMP aggregate stats provenance strings
         rest = " ".join(tokens[2:])
         if rest.startswith("wdl "):
             return EngineInfo(
@@ -291,6 +313,30 @@ def parse_info_line(
                 engine_id=engine_id,
                 slot=slot,
             )
+        if rest.startswith("smp_stats "):
+            smp_info = EngineInfo(
+                raw_line=stripped,
+                engine_id=engine_id,
+                slot=slot,
+            )
+            j = 3
+            n_tok = len(tokens)
+            while j + 1 < n_tok:
+                k = tokens[j].lower()
+                v = tokens[j + 1]
+                try:
+                    if k == "agg_nodes":
+                        smp_info.nodes = int(v)
+                    elif k == "depth":
+                        smp_info.depth = int(v)
+                    elif k == "time":
+                        smp_info.time_ms = int(v)
+                except ValueError:
+                    pass
+                j += 2
+            if smp_info.nodes > 0 and smp_info.time_ms > 0:
+                smp_info.nps = int(smp_info.nodes * 1000 // max(1, smp_info.time_ms))
+            return smp_info if smp_info.nodes > 0 else None
         return None
 
     info = EngineInfo(raw_line=stripped, engine_id=engine_id, slot=slot)
@@ -374,9 +420,44 @@ def parse_info_line(
         else:
             i += 1
 
+    has_payload = (
+        info.depth > 0
+        or info.score_cp is not None
+        or info.score_mate is not None
+        or info.score_tb is not None
+        or info.nodes > 0
+        or bool(info.pv_moves)
+        or bool(info.wdl)
+    )
+    if not has_payload:
+        return None
     if info.nps == 0 and info.nodes > 0 and info.time_ms > 0:
         info.nps = int(info.nodes * 1000 // max(1, info.time_ms))
     return info
+
+
+def select_best_search_info(infos: Sequence[EngineInfo]) -> EngineInfo | None:
+    """Pick the best principal-variation (multipv==1) telemetry line from a search."""
+    if not infos:
+        return None
+    for item in reversed(infos):
+        if item.multipv == 1 and (
+            item.depth > 0
+            or item.score_cp is not None
+            or item.score_mate is not None
+            or item.score_tb is not None
+        ):
+            return item
+    for item in reversed(infos):
+        if item.multipv == 1:
+            return item
+    return infos[-1]
+
+
+def sanitize_protocol_command(cmd: str) -> str:
+    """Strip CR/LF characters so single-line protocol commands cannot inject extra lines."""
+    cleaned = str(cmd).replace("\r", " ").replace("\n", " ")
+    return cleaned.strip(" \t") if cleaned.strip() else ""
 
 
 def resolve_engine_move(state: State, raw_move: str) -> Move:
@@ -405,9 +486,13 @@ def resolve_engine_move(state: State, raw_move: str) -> Move:
     )
 
 
-def history_reaches_state(state: State, history: Sequence[Move]) -> bool:
-    """Return True iff replaying ``history`` from ``initial_state()`` equals ``state``."""
-    cur = initial_state()
+def history_reaches_state(
+    state: State,
+    history: Sequence[Move],
+    start_state: State | None = None,
+) -> bool:
+    """Return True iff replaying ``history`` from ``start_state`` (or ``initial_state()``) equals ``state``."""
+    cur = start_state if start_state is not None else initial_state()
     try:
         for mv in history:
             cur = apply_move(cur, mv, validate=False)
@@ -465,27 +550,6 @@ class StdoutLineReader:
         self._closed.set()
 
 
-def read_line_with_timeout(stream: Any, timeout_sec: float) -> str | None:
-    """Windows-safe bounded-timeout readline from a subprocess text pipe."""
-    result: list[str | None] = [None]
-    error: list[BaseException | None] = [None]
-
-    def _reader() -> None:
-        try:
-            result[0] = stream.readline()
-        except BaseException as exc:  # pragma: no cover - defensive
-            error[0] = exc
-
-    th = threading.Thread(target=_reader, daemon=True)
-    th.start()
-    th.join(timeout_sec)
-    if th.is_alive():
-        raise EngineTimeoutError(f"Engine stdout timed out after {timeout_sec:.2f}s")
-    if error[0] is not None:
-        raise EngineProcessError(f"Engine stdout I/O error: {error[0]}") from error[0]
-    return result[0]
-
-
 class EngineDriver(ABC):
     """Unified interface implemented by UCI, TCI, and Adapter engine drivers."""
 
@@ -498,6 +562,7 @@ class EngineDriver(ABC):
         self.slot = slot
         self.options: list[EngineOption] = []
         self._debug_buf: deque[DebugEntry] = deque(maxlen=1000)
+        self._debug_seq: int = 0
         self._debug_lock = threading.Lock()
         self._debug_listeners: list[Callable[[dict[str, Any]], None]] = []
         self._io_lock = threading.RLock()
@@ -505,13 +570,19 @@ class EngineDriver(ABC):
         self._analysis_thread: threading.Thread | None = None
 
     def _record_debug(self, direction: str, line: str) -> None:
-        entry = DebugEntry(ts=time.time(), direction=direction, line=line)
+        with self._debug_lock:
+            self._debug_seq += 1
+            entry = DebugEntry(
+                ts=time.time(),
+                direction=direction,
+                line=line,
+                seq=self._debug_seq,
+            )
+            self._debug_buf.append(entry)
+            listeners = list(self._debug_listeners)
         payload = entry.to_dict()
         payload["engine_id"] = self.engine_id
         payload["slot"] = self.slot
-        with self._debug_lock:
-            self._debug_buf.append(entry)
-            listeners = list(self._debug_listeners)
         for cb in listeners:
             try:
                 cb(payload)
@@ -559,6 +630,30 @@ class EngineDriver(ABC):
     def set_option(self, name: str, value: Any) -> None:
         """Set a protocol option on the running engine."""
 
+    def restore_override_options(
+        self,
+        cfg: EngineConfig | None = None,
+        *,
+        keys: Sequence[str] = GLOBAL_OVERRIDE_OPTION_KEYS,
+    ) -> None:
+        """Restore override-managed engine options back to per-engine config or engine default."""
+        source_cfg = cfg if cfg is not None else self.config
+        known_defs = {opt.name.lower(): opt for opt in self.options}
+        cfg_opts = {str(k).strip().lower(): v for k, v in (source_cfg.options or {}).items()}
+        for opt_key in keys:
+            low = str(opt_key).strip().lower()
+            opt_def = known_defs.get(low)
+            if opt_def is None:
+                continue
+            val = cfg_opts.get(low)
+            if val is None:
+                if opt_def.default is not None:
+                    val = opt_def.default
+                elif opt_def.opt_type == "string":
+                    val = ""
+            if val is not None:
+                self.set_option(opt_def.name, val)
+
     def apply_overrides(
         self,
         overrides: GlobalOverrides | None,
@@ -575,6 +670,22 @@ class EngineDriver(ABC):
             self.set_option(known["threads"], int(overrides.threads))
         if overrides.own_book is not None and "ownbook" in known:
             self.set_option(known["ownbook"], bool(overrides.own_book))
+        tb_dir = str(getattr(overrides, "tb_dir", "") or "").strip()
+        if tb_dir:
+            for tb_key in GLOBAL_OVERRIDE_TB_KEYS:
+                if tb_key in known:
+                    self.set_option(known[tb_key], tb_dir)
+                    break
+        else:
+            self.restore_override_options(self.config, keys=GLOBAL_OVERRIDE_TB_KEYS)
+        eval_file = str(getattr(overrides, "eval_file", "") or "").strip()
+        if eval_file:
+            for ef_key in GLOBAL_OVERRIDE_EVAL_KEYS:
+                if ef_key in known:
+                    self.set_option(known[ef_key], eval_file)
+                    break
+        else:
+            self.restore_override_options(self.config, keys=GLOBAL_OVERRIDE_EVAL_KEYS)
         eff_rules = overrides.rules_profile or rules_profile
         if eff_rules and "rules" in known and eff_rules in ("project", "invincible2"):
             self.set_option(known["rules"], eff_rules)
@@ -587,6 +698,7 @@ class EngineDriver(ABC):
         tc: TimeControl,
         on_info: Callable[[EngineInfo], None] | None = None,
         rules_profile: str = "project",
+        start_state: State | None = None,
     ) -> SearchResult:
         """Search ``state`` under ``tc`` and return a legal :class:`SearchResult`."""
 
@@ -598,6 +710,7 @@ class EngineDriver(ABC):
         multipv: int = 1,
         on_info: Callable[[EngineInfo], None] | None = None,
         rules_profile: str = "project",
+        start_state: State | None = None,
     ) -> None:
         """Start background continuous analysis; call ``stop_search()`` to halt."""
 
@@ -616,14 +729,15 @@ class EngineDriver(ABC):
 
     def metadata(self) -> dict[str, Any]:
         return {
+            **self.config.metadata,
             "id": self.engine_id,
+            "engine_id": self.engine_id,
             "name": self.name,
             "author": self.author,
             "protocol": self.protocol,
             "slot": self.slot,
             "running": self.is_running(),
             "options": [o.to_dict() for o in self.options],
-            **self.config.metadata,
         }
 
     @abstractmethod

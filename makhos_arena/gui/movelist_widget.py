@@ -1,4 +1,3 @@
-# D:\MakhosArena\makhos_arena\gui\movelist_widget.py
 """Arena 3.5.1 Right Workspace (`RUPanel`): Move List, Tabs, Eval Graph & Material/FEN Strip.
 
 Implements:
@@ -58,7 +57,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core import BLACK_KING, BLACK_MAN, RED_KING, RED_MAN
+from ..core import BLACK_KING, BLACK_MAN, RED_KING, RED_MAN, parse_position
+from ..pdn import build_pdn_game, format_pdn_game, parse_pdn_fen
 from .i18n import tr
 from .theme import ThemeTokens, get_theme
 
@@ -90,7 +90,7 @@ class MoveNavBarWidget(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("arenaBevelPanel")
-        self.setFixedHeight(37)
+        self.setMinimumHeight(37)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(3, 2, 3, 2)
         lay.setSpacing(2)
@@ -108,6 +108,7 @@ class MoveNavBarWidget(QFrame):
             b.setFixedSize(30, 29)
         self.btn_play.setMinimumSize(46, 29)
         self.btn_demo.setMinimumSize(44, 29)
+        self.btn_demo.setCheckable(True)
         self.btn_analyze.setMinimumSize(56, 29)
         self.btn_analyze.setCheckable(True)
         self.btn_edit.setMinimumSize(54, 29)
@@ -144,9 +145,9 @@ class MoveNavBarWidget(QFrame):
 
     def _show_demo_menu(self, gpos: QPoint) -> None:
         menu = QMenu(self)
-        a_inf = menu.addAction("Infinite Games Demo")
-        a_10 = menu.addAction("Demo — Start Engine vs Engine")
-        a_stop = menu.addAction("Stop Demo")
+        a_inf = menu.addAction(tr("ctx_demo_infinite"))
+        a_10 = menu.addAction(tr("ctx_demo_start"))
+        a_stop = menu.addAction(tr("ctx_demo_stop"))
         menu.addSeparator()
         a_fwd = menu.addAction(tr("act_replay_fwd"))
         a_back = menu.addAction(tr("act_replay_back"))
@@ -162,7 +163,7 @@ class MoveNavBarWidget(QFrame):
 
     def retranslate(self) -> None:
         self.btn_play.setText(tr("btn_start"))
-        self.btn_demo.setText(tr("btn_demo"))
+        self.btn_demo.setText(tr("btn_stop") if self.btn_demo.isChecked() else tr("btn_demo"))
         self.btn_analyze.setText(tr("btn_analyze"))
         self.btn_edit.setText(tr("btn_edit"))
 
@@ -170,6 +171,12 @@ class MoveNavBarWidget(QFrame):
         self.btn_analyze.blockSignals(True)
         self.btn_analyze.setChecked(active)
         self.btn_analyze.blockSignals(False)
+
+    def set_demo_running(self, active: bool) -> None:
+        self.btn_demo.blockSignals(True)
+        self.btn_demo.setChecked(bool(active))
+        self.btn_demo.setText(tr("btn_stop") if active else tr("btn_demo"))
+        self.btn_demo.blockSignals(False)
 
 
 class PermanentEvalGraphWidget(QWidget):
@@ -235,7 +242,7 @@ class PermanentEvalGraphWidget(QWidget):
 
         pad_x = 3.0
         usable_w = max(10.0, w - 2 * pad_x)
-        bar_w = max(2.0, min(14.0, usable_w / max(n, 1)))
+        step_w = min(14.0, usable_w / max(n, 1))
         max_cp = self._effective_scale_cp()
         half_h = max(4.0, (h - 6) / 2.0)
 
@@ -246,14 +253,12 @@ class PermanentEvalGraphWidget(QWidget):
         for idx, item in enumerate(self._series):
             ply = int(item.get("ply", idx + 1))
             ev = item.get("eval_cp")
-            x = pad_x + idx * bar_w
-            if x > w - 3:
-                break
-            bw = max(1.5, bar_w - 1.0)
+            x = pad_x + idx * step_w
+            bw = max(1.0, step_w - 0.8) if step_w >= 2.0 else max(1.0, step_w)
             if ply == self._view_ply:
                 hi = QColor(t.move_highlight_bg)
                 hi.setAlpha(155)
-                p.fillRect(QRectF(x, 1, bar_w, h - 2), hi)
+                p.fillRect(QRectF(x, 1, max(2.0, step_w), h - 2), hi)
 
             if ev is None:
                 # Subtle tick on baseline when eval not recorded
@@ -281,8 +286,8 @@ class PermanentEvalGraphWidget(QWidget):
             n = len(self._series)
             pad_x = 3.0
             usable_w = max(10.0, self.width() - 2 * pad_x)
-            bar_w = max(2.0, min(14.0, usable_w / max(n, 1)))
-            idx = int((event.position().x() - pad_x) // bar_w)
+            step_w = min(14.0, usable_w / max(n, 1))
+            idx = int((event.position().x() - pad_x) // step_w) if step_w > 0 else 0
             idx = max(0, min(n - 1, idx))
             ply = int(self._series[idx].get("ply", idx + 1))
             self.ply_clicked.emit(ply)
@@ -335,7 +340,7 @@ class MaterialStripWidget(QWidget):
         super().__init__(parent)
         self.setMinimumWidth(116)
         self.setMaximumWidth(185)
-        self.setFixedHeight(36)
+        self.setMinimumHeight(36)
         self._theme = get_theme("arena_warm")
         self._bm = 8
         self._bk = 0
@@ -408,7 +413,7 @@ class _CommentEdit(QPlainTextEdit):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setPlaceholderText("Move comment...")
+        self.setPlaceholderText(tr("ph_move_comment"))
         self.setTabChangesFocus(True)
         self._commit_timer = QTimer(self)
         self._commit_timer.setSingleShot(True)
@@ -417,7 +422,15 @@ class _CommentEdit(QPlainTextEdit):
         self.textChanged.connect(self._on_text_changed)
         self._updating_programmatically = False
 
+    def flush_pending(self) -> None:
+        if self._commit_timer.isActive():
+            self._commit_timer.stop()
+            self._emit_commit()
+
     def set_text_silent(self, text: str) -> None:
+        # Avoid snapping cursor to index 0 when user has trailing whitespace while actively typing
+        if self.hasFocus() and self.toPlainText().strip() == str(text or "").strip():
+            return
         self._updating_programmatically = True
         self._commit_timer.stop()
         if self.toPlainText() != text:
@@ -433,9 +446,7 @@ class _CommentEdit(QPlainTextEdit):
             self.comment_committed.emit(self.toPlainText())
 
     def focusOutEvent(self, event: Any) -> None:
-        if self._commit_timer.isActive():
-            self._commit_timer.stop()
-            self._emit_commit()
+        self.flush_pending()
         super().focusOutEvent(event)
 
     def contextMenuEvent(self, event: QContextMenuEvent) -> None:
@@ -513,6 +524,8 @@ class RightWorkspaceWidget(QWidget):
         self._temp_games: list[dict[str, Any]] = []
         self._current_fen: str = ""
         self._current_opening: str = ""
+        self._flushing_comment: bool = False
+        self._flush_updated_self: bool = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -550,7 +563,7 @@ class RightWorkspaceWidget(QWidget):
 
         # Bottom 45px strip: Material | Opening/FEN | Keyboard Move Input
         self.strip_widget = QWidget(self.bottom_panel)
-        self.strip_widget.setFixedHeight(40)
+        self.strip_widget.setMinimumHeight(40)
         strip_lay = QHBoxLayout(self.strip_widget)
         strip_lay.setContentsMargins(0, 0, 0, 0)
         strip_lay.setSpacing(4)
@@ -664,7 +677,7 @@ class RightWorkspaceWidget(QWidget):
         btn_bar.setContentsMargins(0, 0, 0, 0)
         btn_bar.setSpacing(4)
         self.btn_tourn_cancel = QPushButton(tr("btn_cancel"))
-        self.btn_tourn_last = QPushButton("Last Game")
+        self.btn_tourn_last = QPushButton(tr("btn_last_game"))
         self.btn_tourn_open = QPushButton(tr("tab_tournament") + "...")
         self.btn_tourn_cancel.clicked.connect(lambda: self.action_triggered.emit("stop_tournament", None))
         self.btn_tourn_last.clicked.connect(self._load_last_tournament_game)
@@ -693,7 +706,9 @@ class RightWorkspaceWidget(QWidget):
         lay = QVBoxLayout(tab)
         lay.setContentsMargins(3, 3, 3, 3)
         self.results_table = QTableWidget(0, 5, tab)
-        self.results_table.setHorizontalHeaderLabels(["No", "B / R", "Result", "Plies", "Reason"])
+        self.results_table.setHorizontalHeaderLabels(
+            [tr("col_no"), tr("col_br"), tr("col_result"), tr("col_plies"), tr("col_reason")]
+        )
         self.results_table.verticalHeader().setVisible(False)
         self.results_table.verticalHeader().setDefaultSectionSize(20)
         self.results_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -719,7 +734,7 @@ class RightWorkspaceWidget(QWidget):
         self.html_preview.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
         self._last_html_source: str = ""
         bar = QHBoxLayout()
-        self.btn_copy_html = QPushButton("Copy HTML to Clipboard")
+        self.btn_copy_html = QPushButton(tr("btn_copy_html"))
         self.btn_copy_html.clicked.connect(self._copy_html_to_clipboard)
         bar.addStretch(1)
         bar.addWidget(self.btn_copy_html)
@@ -732,7 +747,9 @@ class RightWorkspaceWidget(QWidget):
         lay = QVBoxLayout(tab)
         lay.setContentsMargins(3, 3, 3, 3)
         self.temp_table = QTableWidget(0, 4, tab)
-        self.temp_table.setHorizontalHeaderLabels(["Name", "Result", "Plies", "Date"])
+        self.temp_table.setHorizontalHeaderLabels(
+            [tr("col_name"), tr("col_result"), tr("col_plies"), tr("col_date")]
+        )
         self.temp_table.verticalHeader().setVisible(False)
         self.temp_table.verticalHeader().setDefaultSectionSize(21)
         self.temp_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -784,19 +801,57 @@ class RightWorkspaceWidget(QWidget):
         self.tabs.setTabText(4, tr("tab_html"))
         self.tabs.setTabText(5, tr("tab_temp"))
         self.move_table.setHorizontalHeaderLabels([tr("col_move_no"), tr("col_black"), tr("col_red")])
+        self.results_table.setHorizontalHeaderLabels(
+            [tr("col_no"), tr("col_br"), tr("col_result"), tr("col_plies"), tr("col_reason")]
+        )
+        self.temp_table.setHorizontalHeaderLabels(
+            [tr("col_name"), tr("col_result"), tr("col_plies"), tr("col_date")]
+        )
+        self.comment_edit.setPlaceholderText(tr("ph_move_comment"))
         self.nav_bar.retranslate()
         self.btn_tourn_cancel.setText(tr("btn_cancel"))
+        self.btn_tourn_last.setText(tr("btn_last_game"))
         self.btn_tourn_open.setText(tr("tab_tournament") + "...")
+        self.btn_copy_html.setText(tr("btn_copy_html"))
 
     def set_analyzing(self, active: bool) -> None:
         self.nav_bar.set_analyzing(active)
+
+    def set_demo_running(self, active: bool) -> None:
+        self.nav_bar.set_demo_running(active)
 
     # ------------------------------------------------------------------
     # Game State Rendering
     # ------------------------------------------------------------------
     def update_from_game(self, payload: dict[str, Any]) -> None:
+        new_view_ply = int(payload.get("view_ply", payload.get("ply", 0)))
+        if (
+            not self._flushing_comment
+            and self.comment_edit._commit_timer.isActive()
+            and self._view_ply >= 1
+            and new_view_ply != self._view_ply
+        ):
+            old_moves = self._game_payload.get("moves") or []
+            new_moves = payload.get("moves") or []
+            if (
+                self._view_ply <= len(old_moves)
+                and self._view_ply <= len(new_moves)
+                and old_moves[self._view_ply - 1].get("notation")
+                == new_moves[self._view_ply - 1].get("notation")
+            ):
+                self._flushing_comment = True
+                self._flush_updated_self = False
+                try:
+                    self.comment_edit.flush_pending()
+                finally:
+                    self._flushing_comment = False
+                if self._flush_updated_self:
+                    return
+        elif self._flushing_comment:
+            self._flush_updated_self = True
+
         self._game_payload = payload
-        self._view_ply = int(payload.get("view_ply", payload.get("ply", 0)))
+        self._view_ply = new_view_ply
         states = payload.get("states") or []
         snap = states[self._view_ply] if 0 <= self._view_ply < len(states) else payload
 
@@ -921,10 +976,13 @@ class RightWorkspaceWidget(QWidget):
             ply = idx + 1
             if ply % 2 == 1:
                 parts.append(f'<span class="num">{(ply + 1) // 2}.</span> ')
-            cls = ' class="active"' if ply == self._view_ply else ""
+            is_cur = ply == self._view_ply
+            cls = ' class="active"' if is_cur else ""
             tok = html.escape(str(meta.get("notation") or "") + str(meta.get("nag") or ""))
             if meta.get("diagram"):
                 tok += " &#9635;"
+            if is_cur:
+                parts.append('<a name="cur"></a>')
             parts.append(f'<a href="ply://{ply}"{cls}><b>{tok}</b></a> ')
             if show_evals and meta.get("eval_cp") is not None:
                 ev = int(meta["eval_cp"]) / 100.0
@@ -937,6 +995,8 @@ class RightWorkspaceWidget(QWidget):
             parts.append(f" <b>{html.escape(res)}</b>")
         parts.append("</body>")
         self.free_view.setHtml("".join(parts))
+        if self._view_ply >= 1:
+            self.free_view.scrollToAnchor("cur")
 
     def _refresh_opening_fen_labels(self) -> None:
         mode = str(self._settings_snapshot.get("opening_fen_mode", "both")).lower()
@@ -959,32 +1019,49 @@ class RightWorkspaceWidget(QWidget):
     def update_tournament(self, data: dict[str, Any]) -> None:
         self._last_tournament = data
         meta = data.get("meta") or data
-        status = str(meta.get("status", data.get("status", "idle")))
-        completed = int(data.get("completed_games", meta.get("completed_games", 0)))
-        total = int(data.get("total_games", meta.get("total_games", 0)))
+        summary = data.get("summary") or {}
+        title = str(data.get("title") or data.get("name") or meta.get("title") or "Tournament")
+        fmt = str(data.get("format") or meta.get("format") or summary.get("format") or "")
+        status = str(data.get("status") or meta.get("status") or "idle")
+        completed = int(data.get("completed_games", summary.get("completed_games", 0)))
+        total = int(data.get("total_games", summary.get("total_games", meta.get("total_games", 0))))
         pct = int((completed * 100) / total) if total > 0 else 0
         self.tourn_progress.setValue(pct)
-        self.tourn_progress.setFormat(f"{meta.get('name', 'Tournament')}: {completed}/{total} ({status})")
+        self.tourn_progress.setFormat(f"{title}: {completed}/{total} ({status})")
 
         lines = [
-            f"Name:    {meta.get('name', 'Tournament')}",
-            f"Mode:    {meta.get('mode', '')} | Status: {status}",
+            f"Name:    {title}",
+            f"Format:  {fmt} | Status: {status}",
             f"Games:   {completed} / {total}",
         ]
-        sprt = data.get("sprt") or {}
-        if sprt and sprt.get("enabled"):
+        if summary.get("time_control"):
+            lines.append(f"TC:      {summary['time_control']} | Rules: {summary.get('rules_profile', 'project')}")
+        sprt = data.get("sprt") or summary.get("sprt") or {}
+        if isinstance(sprt, dict) and sprt and ("llr" in sprt or sprt.get("enabled")):
             lines.append(
-                f"SPRT:    LLR={sprt.get('llr', 0.0):.3f} "
-                f"[{sprt.get('lower_bound', -2.94):.2f}, {sprt.get('upper_bound', 2.94):.2f}] "
-                f"-> {sprt.get('status', 'continue')}"
+                f"SPRT:    LLR={float(sprt.get('llr', 0.0)):.3f} "
+                f"[{float(sprt.get('lower_bound', -2.94)):.2f}, {float(sprt.get('upper_bound', 2.94)):.2f}] "
+                f"-> {sprt.get('status') or sprt.get('decision', 'CONTINUE')}"
             )
-        elo = data.get("elo") or data.get("summary") or {}
-        if isinstance(elo, dict) and elo.get("elo") is not None:
-            lines.append(f"Elo:     {elo.get('elo'):+.1f} ± {elo.get('error_margin', 0.0):.1f}")
+        ms = data.get("match_stats") or summary.get("match_stats") or data.get("elo") or {}
+        if isinstance(ms, dict):
+            if ms.get("elo_display"):
+                lines.append(f"Elo:     {ms['elo_display']}")
+            elif ms.get("elo") is not None:
+                err = ms.get("elo_error") or ms.get("elo_ci95") or ms.get("error_margin") or 0.0
+                lines.append(f"Elo:     {float(ms['elo']):+.1f} ± {float(err):.1f}")
+        err_msg = str(data.get("error") or meta.get("error") or summary.get("error") or "").strip()
+        if err_msg:
+            lines.append(f"Error:   {err_msg}")
         self.tourn_info.setPlainText("\n".join(lines))
 
         # Monospace crosstable
-        standings = data.get("standings") or []
+        standings = (
+            data.get("standings")
+            or (data.get("crosstable") or {}).get("standings")
+            or (summary.get("crosstable") or {}).get("standings")
+            or []
+        )
         tbl_lines = [
             f"{'#':>2}  {'Engine':<24} {'Pts':>6} {'G':>4} {'W':>4} {'D':>4} {'L':>4} {'Score%':>7}",
             "-" * 64,
@@ -998,10 +1075,10 @@ class RightWorkspaceWidget(QWidget):
             l_c = int(row.get("losses", 0))
             pct_s = (pts / g * 100.0) if g > 0 else 0.0
             tbl_lines.append(f"{idx:>2}  {name:<24} {pts:>6.1f} {g:>4} {w_c:>4} {d_c:>4} {l_c:>4} {pct_s:>6.1f}%")
-        if sprt and sprt.get("enabled"):
+        if isinstance(sprt, dict) and sprt and ("llr" in sprt or sprt.get("enabled")):
             tbl_lines.append("")
             tbl_lines.append(
-                f"SPRT LLR: {sprt.get('llr', 0.0):.3f}  Status: {sprt.get('status', 'continue')}"
+                f"SPRT LLR: {float(sprt.get('llr', 0.0)):.3f}  Status: {sprt.get('status') or sprt.get('decision', 'CONTINUE')}"
             )
         self.table_memo.setPlainText("\n".join(tbl_lines))
 
@@ -1009,11 +1086,13 @@ class RightWorkspaceWidget(QWidget):
         games = data.get("games") or []
         self.results_table.setRowCount(len(games))
         for idx, gm in enumerate(games):
-            no = str(gm.get("game_no", idx + 1))
-            br = f"{gm.get('black_name', gm.get('black_id', '?'))} vs {gm.get('white_name', gm.get('white_id', '?'))}"
+            no = str(gm.get("round") or gm.get("game_no") or (idx + 1))
+            b_nm = gm.get("black") or gm.get("black_name") or gm.get("black_id") or "?"
+            w_nm = gm.get("white") or gm.get("white_name") or gm.get("white_id") or "?"
+            br = f"{b_nm} vs {w_nm}"
             res = str(gm.get("result", "*"))
             plies = str(gm.get("plies", 0))
-            rsn = str(gm.get("reason", gm.get("termination", "")))
+            rsn = str(gm.get("termination") or gm.get("reason") or "")
             for col, val in enumerate((no, br, res, plies, rsn)):
                 it = QTableWidgetItem(val)
                 if col in (0, 2, 3):
@@ -1032,7 +1111,7 @@ class RightWorkspaceWidget(QWidget):
                 f"<td>{row.get('draws', 0)}</td><td>{row.get('losses', 0)}</td><td>{pct_s}</td></tr>"
             )
         self._last_html_source = (
-            f"<h3>{html.escape(str(meta.get('name', 'MakhosArena Tournament')))}</h3>"
+            f"<h3>{html.escape(title)}</h3>"
             f"<table border='1' cellspacing='0' cellpadding='4'>"
             f"<tr><th>#</th><th>Engine</th><th>Pts</th><th>G</th><th>W</th><th>D</th><th>L</th><th>%</th></tr>"
             + "".join(html_rows)
@@ -1078,19 +1157,60 @@ class RightWorkspaceWidget(QWidget):
         self.kbd_input.clear()
         self.move_notation_entered.emit(text)
 
+    def _game_record_to_pdn(self, gm: dict[str, Any]) -> str | None:
+        if gm.get("pdn"):
+            return str(gm["pdn"])
+        moves = gm.get("moves")
+        if not isinstance(moves, list):
+            return None
+        try:
+            start_st = None
+            if gm.get("start_fen"):
+                try:
+                    start_st = parse_pdn_fen(gm["start_fen"])
+                except Exception:
+                    start_st = parse_position(gm["start_fen"])
+            meta = (self._last_tournament or {}).get("meta") or {}
+            spec = meta.get("spec") or {}
+            rules_prof = str(spec.get("rules_profile") or "project")
+            tags = {
+                "Event": str((self._last_tournament or {}).get("title") or "MakhosArena Tournament"),
+                "Site": "MakhosArena",
+                "Round": str(gm.get("round") or "?"),
+                "Black": str(gm.get("black") or gm.get("black_id") or "Black"),
+                "White": str(gm.get("white") or gm.get("white_id") or "White"),
+                "Result": str(gm.get("result") or "*"),
+                "Termination": str(gm.get("termination") or ""),
+            }
+            pdn_game = build_pdn_game(
+                moves,
+                tags=tags,
+                comments=gm.get("comments"),
+                start=start_st,
+                result=tags["Result"],
+                rules_profile=rules_prof,
+            )
+            return format_pdn_game(pdn_game, include_comments=True)
+        except Exception:
+            return None
+
     def _load_last_tournament_game(self) -> None:
         if not self._last_tournament:
             return
         games = self._last_tournament.get("games") or []
-        if games and games[-1].get("pdn"):
-            self.action_triggered.emit("import_pdn_text", games[-1]["pdn"])
+        if games:
+            pdn_txt = self._game_record_to_pdn(games[-1])
+            if pdn_txt:
+                self.action_triggered.emit("import_pdn_text", pdn_txt)
 
     def _on_result_row_activated(self, row: int, _col: int) -> None:
         if not self._last_tournament:
             return
         games = self._last_tournament.get("games") or []
-        if 0 <= row < len(games) and games[row].get("pdn"):
-            self.action_triggered.emit("import_pdn_text", games[row]["pdn"])
+        if 0 <= row < len(games):
+            pdn_txt = self._game_record_to_pdn(games[row])
+            if pdn_txt:
+                self.action_triggered.emit("import_pdn_text", pdn_txt)
 
     def _copy_html_to_clipboard(self) -> None:
         if self._last_html_source:
@@ -1226,7 +1346,7 @@ class RightWorkspaceWidget(QWidget):
             )
 
         menu.addSeparator()
-        a_copy_fen = menu.addAction(tr("act_copy_fen") + " (Ctrl+C)")
+        a_copy_fen = menu.addAction(tr("act_copy_fen") + " (Ctrl+F6)")
         a_copy_fen.triggered.connect(lambda: self.action_triggered.emit("copy_fen", None))
 
         menu.addSeparator()

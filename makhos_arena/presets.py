@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 from typing import Any
@@ -54,6 +55,21 @@ def _default_play_threads() -> int:
     return max(1, min(4, cpus // 2))
 
 
+def _freed_bundle_sort_key(sub: Path) -> tuple[int, tuple[int, ...], str]:
+    """Sort bundled engine folders so newer Freed versions (e.g. freed-v3.1) precede freed-v2 / freed."""
+    slug = sub.name.lower().replace(" ", "-")
+    is_freed = 1 if (slug == "freed" or slug.startswith("freed-")) else 0
+    ver_match = re.search(r"v(\d+(?:\.\d+)*)", slug)
+    if ver_match:
+        ver_tuple = tuple(int(part) for part in ver_match.group(1).split("."))
+    elif slug == "freed":
+        ver_tuple = (0,)
+    else:
+        nums = [int(n) for n in re.findall(r"\d+", slug)]
+        ver_tuple = tuple(nums) if nums else (0,)
+    return (is_freed, ver_tuple, slug)
+
+
 def discover_bundled_engines(
     *,
     app_root: str | Path | None = None,
@@ -68,10 +84,23 @@ def discover_bundled_engines(
     seen_ids: set[str] = set()
     exe_names = ("freed.exe", "freed") if sys.platform == "win32" else ("freed", "freed.exe")
 
-    candidate_dirs = [
-        ("freed-v2", "Freed V2", engines_dir / "freed-v2"),
-        ("freed", "Freed", engines_dir / "freed"),
-    ]
+    # Scan all bundled engine folders, preferring newer Freed versions (freed-v3.1 > freed-v2 > freed).
+    candidate_dirs: list[tuple[str, str, Path]] = []
+    for child in sorted(
+        (p for p in engines_dir.iterdir() if p.is_dir()),
+        key=_freed_bundle_sort_key,
+        reverse=True,
+    ):
+        slug = child.name.lower().replace(" ", "-")
+        if slug == "freed":
+            label = "Freed"
+        elif slug.startswith("freed"):
+            suffix = child.name[5:].lstrip("-_ ").upper()
+            label = f"Freed {suffix}".strip()
+        else:
+            label = child.name.replace("-", " ").title()
+        candidate_dirs.append((slug, label, child))
+
     for eid, label, sub in candidate_dirs:
         if eid in seen_ids or not sub.is_dir():
             continue
@@ -110,7 +139,6 @@ def discover_bundled_engines(
             )
         )
         seen_ids.add(eid)
-        break
 
     return found
 
@@ -176,10 +204,18 @@ def discover_local_engines(
     g_root = next((r for r in _candidate_gauntlet_roots(gauntlet_root) if r.is_dir()), None)
     if g_root is not None:
         # 2a. MakHosFish via native TCI v1 protocol!
-        mhf_exe = g_root / "bin" / "makhosfish.exe"
+        mhf_names = (
+            ("makhosfish.exe", "makhosfish")
+            if sys.platform == "win32"
+            else ("makhosfish", "makhosfish.exe")
+        )
+        mhf_exe = next(
+            (g_root / "bin" / name for name in mhf_names if (g_root / "bin" / name).is_file()),
+            None,
+        )
         mhf_pat = g_root / "repos" / "makhosfish" / "data" / "patterns" / "thai_e2.mhpw"
         mhf_repo = g_root / "repos" / "makhosfish"
-        if mhf_exe.is_file():
+        if mhf_exe is not None:
             cmd = [str(mhf_exe)]
             if mhf_pat.is_file():
                 cmd.extend(["--pattern", str(mhf_pat)])

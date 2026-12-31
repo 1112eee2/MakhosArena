@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import copy
+import os
 import shlex
 from typing import Any
 import warnings
@@ -34,12 +36,40 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..i18n import get_language, tr
+from ..i18n import bi, tr
 from ..theme import engine_color, get_theme
 
 
-def _bi(en: str, th: str) -> str:
-    return th if get_language() == "th" else en
+def _format_cli_args(args: list[str]) -> str:
+    """Format CLI argument tokens preserving quotes around arguments containing whitespace."""
+    out: list[str] = []
+    for tok in args:
+        s = str(tok)
+        if not s or any(ch.isspace() or ch in "\"'" for ch in s):
+            escaped = s.replace('"', '\\"')
+            out.append(f'"{escaped}"')
+        else:
+            out.append(s)
+    return " ".join(out)
+
+
+def _parse_cli_args(args_text: str) -> list[str]:
+    """Parse CLI argument string cleanly while preserving quoted paths containing spaces."""
+    text = str(args_text or "").strip()
+    if not text:
+        return []
+    try:
+        raw_args = shlex.split(text, posix=False)
+    except ValueError:
+        return text.split()
+    out: list[str] = []
+    for tok in raw_args:
+        if len(tok) >= 2 and ((tok[0] == '"' and tok[-1] == '"') or (tok[0] == "'" and tok[-1] == "'")):
+            inner = tok[1:-1].replace('\\"', '"')
+            out.append(inner)
+        else:
+            out.append(tok)
+    return out
 
 
 class EngineManagerDialog(QDialog):
@@ -66,13 +96,13 @@ class EngineManagerDialog(QDialog):
         root.setSpacing(6)
 
         self.tabs = QTabWidget(self)
-        self.tabs.addTab(self._build_select_tab(), _bi("Select", "เลือกเอนจิน (Select)"))
-        self.tabs.addTab(self._build_details_tab(), _bi("Details", "รายละเอียด (Details)"))
+        self.tabs.addTab(self._build_select_tab(), bi("Select", "เลือกเอนจิน (Select)"))
+        self.tabs.addTab(self._build_details_tab(), bi("Details", "รายละเอียด (Details)"))
         self.tabs.addTab(
             self._build_overrides_tab(),
-            _bi("UCI / TCI Global", "ตั้งค่ากลาง UCI / TCI"),
+            bi("UCI / TCI Global", "ตั้งค่ากลาง UCI / TCI"),
         )
-        self.tabs.addTab(self._build_options_tab(), _bi("Options", "ตัวเลือก (Options)"))
+        self.tabs.addTab(self._build_options_tab(), bi("Options", "ตัวเลือก (Options)"))
         root.addWidget(self.tabs, 1)
 
         # Dialog button box
@@ -122,7 +152,7 @@ class EngineManagerDialog(QDialog):
         splitter = QSplitter(Qt.Orientation.Horizontal, page)
 
         # Left pane: Loaded Engine Slots 1..4
-        left_box = QGroupBox(_bi("Loaded Engine Slots (1-4)", "เอนจินที่โหลดอยู่ (ช่อง 1-4)"), page)
+        left_box = QGroupBox(bi("Loaded Engine Slots (1-4)", "เอนจินที่โหลดอยู่ (ช่อง 1-4)"), page)
         left_lay = QVBoxLayout(left_box)
         left_lay.setContentsMargins(6, 8, 6, 6)
         self.slots_list = QListWidget(left_box)
@@ -133,9 +163,9 @@ class EngineManagerDialog(QDialog):
         left_lay.addWidget(self.slots_list, 1)
 
         slot_btn_row = QHBoxLayout()
-        self.btn_unload = QPushButton(_bi("Unload Slot", "ยกเลิกโหลดช่องนี้"), left_box)
+        self.btn_unload = QPushButton(bi("Unload Slot", "ยกเลิกโหลดช่องนี้"), left_box)
         self.btn_unload.clicked.connect(self._unload_selected_slot)
-        self.btn_cfg_slot = QPushButton(_bi("Configure...", "ตั้งค่าเอนจิน..."), left_box)
+        self.btn_cfg_slot = QPushButton(bi("Configure...", "ตั้งค่าเอนจิน..."), left_box)
         self.btn_cfg_slot.clicked.connect(self._configure_selected_slot)
         slot_btn_row.addWidget(self.btn_unload)
         slot_btn_row.addWidget(self.btn_cfg_slot)
@@ -148,9 +178,9 @@ class EngineManagerDialog(QDialog):
         mid_lay.setContentsMargins(2, 24, 2, 6)
         mid_lay.setSpacing(5)
         for slot_num in range(1, 5):
-            btn = QPushButton(_bi(f"<- Slot {slot_num}", f"<- ช่อง {slot_num}"), mid_widget)
+            btn = QPushButton(bi(f"<- Slot {slot_num}", f"<- ช่อง {slot_num}"), mid_widget)
             btn.setToolTip(
-                _bi(
+                bi(
                     f"Load selected engine into Slot {slot_num}",
                     f"โหลดเอนจินที่เลือกเข้าสู่ช่องที่ {slot_num}",
                 )
@@ -163,7 +193,7 @@ class EngineManagerDialog(QDialog):
         splitter.addWidget(mid_widget)
 
         # Right pane: Installed Engines
-        right_box = QGroupBox(_bi("Installed Engines", "เอนจินที่ลงทะเบียนไว้"), page)
+        right_box = QGroupBox(bi("Installed Engines", "เอนจินที่ลงทะเบียนไว้"), page)
         right_lay = QVBoxLayout(right_box)
         right_lay.setContentsMargins(6, 8, 6, 6)
         self.installed_list = QListWidget(right_box)
@@ -177,19 +207,23 @@ class EngineManagerDialog(QDialog):
 
         action_row = QHBoxLayout()
         self.btn_discover = QPushButton(
-            _bi("Auto-Discover Local Engines", "ค้นหาเอนจินอัตโนมัติ"), right_box
+            bi("Auto-Discover Local Engines", "ค้นหาเอนจินอัตโนมัติ"), right_box
         )
         self.btn_discover.setProperty("accent", True)
         self.btn_discover.clicked.connect(self._on_auto_discover)
 
-        self.btn_verify = QPushButton(_bi("Verify Engine", "ตรวจสอบเอนจิน"), right_box)
+        self.btn_verify = QPushButton(bi("Verify Engine", "ตรวจสอบเอนจิน"), right_box)
         self.btn_verify.clicked.connect(self._on_verify_selected)
 
-        self.btn_speedtest = QPushButton(_bi("FreedMark SpeedTest", "ทดสอบความเร็ว FreedMark"), right_box)
+        self.btn_cfg_selected = QPushButton(bi("Options...", "ปรับค่า..."), right_box)
+        self.btn_cfg_selected.clicked.connect(self._configure_selected_installed)
+
+        self.btn_speedtest = QPushButton(bi("FreedMark SpeedTest", "ทดสอบความเร็ว FreedMark"), right_box)
         self.btn_speedtest.clicked.connect(self._on_speedtest_selected)
 
         action_row.addWidget(self.btn_discover)
         action_row.addWidget(self.btn_verify)
+        action_row.addWidget(self.btn_cfg_selected)
         action_row.addWidget(self.btn_speedtest)
         right_lay.addLayout(action_row)
         splitter.addWidget(right_box)
@@ -204,7 +238,7 @@ class EngineManagerDialog(QDialog):
         self.diag_output.setReadOnly(True)
         self.diag_output.setMaximumHeight(92)
         self.diag_output.setPlaceholderText(
-            _bi(
+            bi(
                 "Verify & FreedMark SpeedTest results will appear here...",
                 "ผลการตรวจสอบเอนจินและทดสอบความเร็ว FreedMark จะแสดงที่นี่...",
             )
@@ -232,7 +266,7 @@ class EngineManagerDialog(QDialog):
         left_lay.setContentsMargins(0, 0, 0, 0)
         left_lay.setSpacing(4)
         self.detail_filter = QLineEdit(left_w)
-        self.detail_filter.setPlaceholderText(_bi("Filter engines...", "ค้นหาเอนจิน..."))
+        self.detail_filter.setPlaceholderText(bi("Filter engines...", "ค้นหาเอนจิน..."))
         self.detail_filter.textChanged.connect(self._refresh_detail_list)
         left_lay.addWidget(self.detail_filter)
 
@@ -242,11 +276,11 @@ class EngineManagerDialog(QDialog):
         left_lay.addWidget(self.detail_list, 1)
 
         crud_row = QHBoxLayout()
-        self.btn_new = QPushButton(_bi("New", "ใหม่"), left_w)
+        self.btn_new = QPushButton(bi("New", "ใหม่"), left_w)
         self.btn_new.clicked.connect(self._on_new_engine)
-        self.btn_dup = QPushButton(_bi("Duplicate", "ทำสำเนา"), left_w)
+        self.btn_dup = QPushButton(bi("Duplicate", "ทำสำเนา"), left_w)
         self.btn_dup.clicked.connect(self._on_duplicate_engine)
-        self.btn_del = QPushButton(_bi("Delete", "ลบ"), left_w)
+        self.btn_del = QPushButton(bi("Delete", "ลบ"), left_w)
         self.btn_del.clicked.connect(self._on_delete_engine)
         crud_row.addWidget(self.btn_new)
         crud_row.addWidget(self.btn_dup)
@@ -255,7 +289,7 @@ class EngineManagerDialog(QDialog):
         splitter.addWidget(left_w)
 
         # Right: editable form
-        right_box = QGroupBox(_bi("Engine Configuration", "ข้อมูลเอนจิน"), page)
+        right_box = QGroupBox(bi("Engine Configuration", "ข้อมูลเอนจิน"), page)
         right_lay = QVBoxLayout(right_box)
         form = QFormLayout()
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
@@ -263,7 +297,7 @@ class EngineManagerDialog(QDialog):
 
         self.ed_name = QLineEdit(right_box)
         self.ed_id = QLineEdit(right_box)
-        self.ed_id.setPlaceholderText(_bi("auto-generated from name if blank", "สร้างอัตโนมัติจากชื่อ"))
+        self.ed_id.setPlaceholderText(bi("auto-generated from name if blank", "สร้างอัตโนมัติจากชื่อ"))
 
         exe_row = QHBoxLayout()
         self.ed_exe = QLineEdit(right_box)
@@ -274,7 +308,7 @@ class EngineManagerDialog(QDialog):
         exe_row.addWidget(self.btn_browse_exe)
 
         self.ed_args = QLineEdit(right_box)
-        self.ed_args.setPlaceholderText(_bi("Optional CLI arguments", "อาร์กิวเมนต์เสริม (ถ้ามี)"))
+        self.ed_args.setPlaceholderText(bi("Optional CLI arguments", "อาร์กิวเมนต์เสริม (ถ้ามี)"))
 
         wd_row = QHBoxLayout()
         self.ed_workdir = QLineEdit(right_box)
@@ -290,26 +324,26 @@ class EngineManagerDialog(QDialog):
         self.ed_author = QLineEdit(right_box)
         self.ed_country = QLineEdit(right_box)
         self.ed_country.setPlaceholderText("TH / INTL")
-        self.chk_enabled = QCheckBox(_bi("Enabled", "เปิดใช้งาน"), right_box)
+        self.chk_enabled = QCheckBox(bi("Enabled", "เปิดใช้งาน"), right_box)
         self.chk_enabled.setChecked(True)
         self.ed_notes = QLineEdit(right_box)
 
-        form.addRow(_bi("Name:", "ชื่อเอนจิน:"), self.ed_name)
-        form.addRow(_bi("Engine ID:", "รหัส (ID):"), self.ed_id)
-        form.addRow(_bi("Executable / Adapter:", "ไฟล์รัน / Adapter:"), exe_row)
-        form.addRow(_bi("Arguments:", "พารามิเตอร์ (Args):"), self.ed_args)
-        form.addRow(_bi("Working Dir:", "โฟลเดอร์ทำงาน:"), wd_row)
-        form.addRow(_bi("Protocol:", "โปรโตคอล:"), self.cb_protocol)
-        form.addRow(_bi("Author:", "ผู้พัฒนา:"), self.ed_author)
-        form.addRow(_bi("Country:", "ประเทศ:"), self.ed_country)
-        form.addRow(_bi("Notes:", "หมายเหตุ:"), self.ed_notes)
+        form.addRow(bi("Name:", "ชื่อเอนจิน:"), self.ed_name)
+        form.addRow(bi("Engine ID:", "รหัส (ID):"), self.ed_id)
+        form.addRow(bi("Executable / Adapter:", "ไฟล์รัน / Adapter:"), exe_row)
+        form.addRow(bi("Arguments:", "พารามิเตอร์ (Args):"), self.ed_args)
+        form.addRow(bi("Working Dir:", "โฟลเดอร์ทำงาน:"), wd_row)
+        form.addRow(bi("Protocol:", "โปรโตคอล:"), self.cb_protocol)
+        form.addRow(bi("Author:", "ผู้พัฒนา:"), self.ed_author)
+        form.addRow(bi("Country:", "ประเทศ:"), self.ed_country)
+        form.addRow(bi("Notes:", "หมายเหตุ:"), self.ed_notes)
         form.addRow("", self.chk_enabled)
         right_lay.addLayout(form)
         right_lay.addStretch(1)
 
         save_row = QHBoxLayout()
         save_row.addStretch(1)
-        self.btn_save_engine = QPushButton(_bi("Save Engine", "บันทึกเอนจิน"), right_box)
+        self.btn_save_engine = QPushButton(bi("Save Engine", "บันทึกเอนจิน"), right_box)
         self.btn_save_engine.setProperty("accent", True)
         self.btn_save_engine.clicked.connect(self._on_save_engine)
         save_row.addWidget(self.btn_save_engine)
@@ -331,7 +365,7 @@ class EngineManagerDialog(QDialog):
         vbox.setSpacing(8)
 
         grp = QGroupBox(
-            _bi("Common UCI / TCI Overrides (Applied to All Engines)", "ค่ากลาง UCI / TCI (บังคับใช้กับทุกเอนจิน)"),
+            bi("Common UCI / TCI Overrides (Applied to All Engines)", "ค่ากลาง UCI / TCI (บังคับใช้กับทุกเอนจิน)"),
             page,
         )
         form = QFormLayout(grp)
@@ -339,8 +373,9 @@ class EngineManagerDialog(QDialog):
         form.setSpacing(7)
 
         self.chk_ovr_enabled = QCheckBox(
-            _bi("Enable Global Common Overrides", "เปิดใช้งานค่ากลางสำหรับทุกเอนจิน"), grp
+            bi("Enable Global Common Overrides", "เปิดใช้งานค่ากลางสำหรับทุกเอนจิน"), grp
         )
+        self.chk_ovr_enabled.toggled.connect(self._sync_override_widgets_enabled)
         self.sp_ovr_hash = QSpinBox(grp)
         self.sp_ovr_hash.setRange(1, 32768)
         self.sp_ovr_hash.setSuffix(" MB")
@@ -350,40 +385,40 @@ class EngineManagerDialog(QDialog):
 
         eval_row = QHBoxLayout()
         self.ed_ovr_eval = QLineEdit(grp)
-        self.ed_ovr_eval.setPlaceholderText(_bi("Optional common NNUE / EvalFile path", "เส้นทางไฟล์ NNUE / EvalFile (ถ้ามี)"))
-        btn_eval = QPushButton("...", grp)
-        btn_eval.setFixedWidth(30)
-        btn_eval.clicked.connect(self._browse_eval_file)
+        self.ed_ovr_eval.setPlaceholderText(bi("Optional common NNUE / EvalFile path", "เส้นทางไฟล์ NNUE / EvalFile (ถ้ามี)"))
+        self.btn_ovr_eval = QPushButton("...", grp)
+        self.btn_ovr_eval.setFixedWidth(30)
+        self.btn_ovr_eval.clicked.connect(self._browse_eval_file)
         eval_row.addWidget(self.ed_ovr_eval, 1)
-        eval_row.addWidget(btn_eval)
+        eval_row.addWidget(self.btn_ovr_eval)
 
         tb_row = QHBoxLayout()
         self.ed_ovr_tb = QLineEdit(grp)
-        self.ed_ovr_tb.setPlaceholderText(_bi("Tablebase directory (egbb / syzygy / makhos TB)", "โฟลเดอร์ Tablebase"))
-        btn_tb = QPushButton("...", grp)
-        btn_tb.setFixedWidth(30)
-        btn_tb.clicked.connect(self._browse_tb_dir)
+        self.ed_ovr_tb.setPlaceholderText(bi("Tablebase directory (egbb / syzygy / makhos TB)", "โฟลเดอร์ Tablebase"))
+        self.btn_ovr_tb = QPushButton("...", grp)
+        self.btn_ovr_tb.setFixedWidth(30)
+        self.btn_ovr_tb.clicked.connect(self._browse_tb_dir)
         tb_row.addWidget(self.ed_ovr_tb, 1)
-        tb_row.addWidget(btn_tb)
+        tb_row.addWidget(self.btn_ovr_tb)
 
         self.sp_move_overhead = QSpinBox(grp)
         self.sp_move_overhead.setRange(0, 5000)
         self.sp_move_overhead.setSuffix(" ms")
 
-        self.chk_ovr_own_book = QCheckBox(_bi("Allow Engine OwnBook", "อนุญาตให้เอนจินใช้ Book ของตัวเอง"), grp)
+        self.chk_ovr_own_book = QCheckBox(bi("Allow Engine OwnBook", "อนุญาตให้เอนจินใช้ Book ของตัวเอง"), grp)
 
         form.addRow("", self.chk_ovr_enabled)
-        form.addRow(_bi("Common Hash:", "ขนาด Hash กลาง:"), self.sp_ovr_hash)
-        form.addRow(_bi("Common Threads / Cores:", "จำนวน Threads / Cores:"), self.sp_ovr_threads)
-        form.addRow(_bi("Common EvalFile / NNUE:", "ไฟล์ EvalFile / NNUE:"), eval_row)
-        form.addRow(_bi("Common Tablebase Path:", "โฟลเดอร์ Tablebase:"), tb_row)
-        form.addRow(_bi("Move Overhead:", "เวลาเผื่อการส่งตา (Overhead):"), self.sp_move_overhead)
+        form.addRow(bi("Common Hash:", "ขนาด Hash กลาง:"), self.sp_ovr_hash)
+        form.addRow(bi("Common Threads / Cores:", "จำนวน Threads / Cores:"), self.sp_ovr_threads)
+        form.addRow(bi("Common EvalFile / NNUE:", "ไฟล์ EvalFile / NNUE:"), eval_row)
+        form.addRow(bi("Common Tablebase Path:", "โฟลเดอร์ Tablebase:"), tb_row)
+        form.addRow(bi("Move Overhead:", "เวลาเผื่อการส่งตา (Overhead):"), self.sp_move_overhead)
         form.addRow("", self.chk_ovr_own_book)
 
         vbox.addWidget(grp)
 
         note = QLabel(
-            _bi(
+            bi(
                 "Tip: Use Ctrl+1..4 (or 'Configure...' on a loaded slot) to customize engine-specific UCI/TCI options.",
                 "คำแนะนำ: กด Ctrl+1..4 หรือคลิก 'ตั้งค่าเอนจิน...' เพื่อปรับตัวเลือกเฉพาะของแต่ละเอนจิน",
             ),
@@ -403,7 +438,7 @@ class EngineManagerDialog(QDialog):
         vbox.setContentsMargins(8, 8, 8, 8)
         vbox.setSpacing(8)
 
-        grp = QGroupBox(_bi("Default Engine & Match Options", "ตั้งค่าเอนจินและกติกาเริ่มต้น"), page)
+        grp = QGroupBox(bi("Default Engine & Match Options", "ตั้งค่าเอนจินและกติกาเริ่มต้น"), page)
         form = QFormLayout(grp)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
         form.setSpacing(8)
@@ -418,11 +453,16 @@ class EngineManagerDialog(QDialog):
         self.sp_def_movetime.setSingleStep(100)
         self.sp_def_movetime.setSuffix(" ms")
 
-        self.chk_ponder = QCheckBox(_bi("Enable Ponder (think on opponent's time)", "เปิดคิดล่วงหน้า (Ponder)"), grp)
-        self.chk_autoflag = QCheckBox(_bi("Autoflag (adjudicate loss on time forfeit)", "ปรับแพ้อัตโนมัติเมื่อหมดเวลา (Autoflag)"), grp)
+        self.chk_ponder = QCheckBox(bi("Enable Ponder (think on opponent's time)", "เปิดคิดล่วงหน้า (Ponder)"), grp)
+        self.chk_ponder.setChecked(False)
+        self.chk_ponder.setEnabled(False)
+        self.chk_ponder.setToolTip(
+            bi("Not yet supported by current engines", "เอนจินปัจจุบันยังไม่รองรับการคิดล่วงหน้า (Ponder)")
+        )
+        self.chk_autoflag = QCheckBox(bi("Autoflag (adjudicate loss on time forfeit)", "ปรับแพ้อัตโนมัติเมื่อหมดเวลา (Autoflag)"), grp)
 
-        form.addRow(_bi("Default Rules Profile:", "กติกามาตรฐาน:"), self.cb_def_rules)
-        form.addRow(_bi("Default Move Time:", "เวลาต่อตาเริ่มต้น:"), self.sp_def_movetime)
+        form.addRow(bi("Default Rules Profile:", "กติกามาตรฐาน:"), self.cb_def_rules)
+        form.addRow(bi("Default Move Time:", "เวลาต่อตาเริ่มต้น:"), self.sp_def_movetime)
         form.addRow("", self.chk_ponder)
         form.addRow("", self.chk_autoflag)
 
@@ -475,16 +515,28 @@ class EngineManagerDialog(QDialog):
             key = f"engine{num}"
             info = data.get(key)
             if info and info.get("engine_id"):
-                state = _bi("Analyzing", "กำลังวิเคราะห์") if info.get("analyzing") else (
-                    _bi("Loaded", "พร้อม") if info.get("running") else _bi("Loading...", "กำลังโหลด...")
+                state = bi("Analyzing", "กำลังวิเคราะห์") if info.get("analyzing") else (
+                    bi("Loaded", "พร้อม") if info.get("running") else bi("Loading...", "กำลังโหลด...")
                 )
                 text = f"Slot {num}: {info.get('name') or info.get('engine_id')} [{state}]"
             else:
-                text = f"Slot {num}: " + _bi("(empty)", "(ว่าง)")
+                text = f"Slot {num}: " + bi("(empty)", "(ว่าง)")
             item = QListWidgetItem(text)
             item.setToolTip(text)
             item.setData(Qt.ItemDataRole.UserRole, num)
             self.slots_list.addItem(item)
+
+    def _sync_override_widgets_enabled(self, enabled: bool) -> None:
+        for w in (
+            self.sp_ovr_hash,
+            self.sp_ovr_threads,
+            self.ed_ovr_eval,
+            self.btn_ovr_eval,
+            self.ed_ovr_tb,
+            self.btn_ovr_tb,
+            self.chk_ovr_own_book,
+        ):
+            w.setEnabled(bool(enabled))
 
     def _load_overrides_and_options(self) -> None:
         s = self.controller.get_settings()
@@ -492,16 +544,17 @@ class EngineManagerDialog(QDialog):
         self.chk_ovr_enabled.setChecked(bool(ovr.enabled))
         self.sp_ovr_hash.setValue(int(ovr.hash_mb or 64))
         self.sp_ovr_threads.setValue(int(ovr.threads or 1))
-        self.ed_ovr_eval.setText(str(getattr(ovr, "eval_file", "") or ovr.isa_tier or ""))
+        self.ed_ovr_eval.setText(str(getattr(ovr, "eval_file", "") or ""))
         self.ed_ovr_tb.setText(str(ovr.tb_dir or ""))
         self.chk_ovr_own_book.setChecked(bool(ovr.own_book))
+        self._sync_override_widgets_enabled(bool(ovr.enabled))
         self.sp_move_overhead.setValue(int(s.move_overhead_ms))
 
         idx = self.cb_def_rules.findData(s.default_rules_profile)
         if idx >= 0:
             self.cb_def_rules.setCurrentIndex(idx)
         self.sp_def_movetime.setValue(int(s.default_movetime_ms))
-        self.chk_ponder.setChecked(bool(s.ponder_enabled))
+        self.chk_ponder.setChecked(False)
         self.chk_autoflag.setChecked(bool(s.autoflag))
 
     # ------------------------------------------------------------------
@@ -518,7 +571,7 @@ class EngineManagerDialog(QDialog):
         if not eid:
             return
         self.controller.load_engine_slot(slot_num, eid)
-        self.status_lbl.setText(_bi(f"Loading {eid} -> Slot {slot_num}...", f"กำลังโหลด {eid} -> ช่อง {slot_num}..."))
+        self.status_lbl.setText(bi(f"Loading {eid} -> Slot {slot_num}...", f"กำลังโหลด {eid} -> ช่อง {slot_num}..."))
 
     def _unload_selected_slot(self) -> None:
         item = self.slots_list.currentItem()
@@ -533,6 +586,18 @@ class EngineManagerDialog(QDialog):
         dlg = EngineOptionsDialog(self.controller, slot_num, parent=self)
         dlg.exec()
 
+    def _configure_selected_installed(self) -> None:
+        eid = self._selected_installed_id()
+        if not eid:
+            QMessageBox.information(
+                self,
+                tr("dlg_engine_mgmt"),
+                bi("Select an installed engine first.", "กรุณาเลือกเอนจินจากรายการก่อน"),
+            )
+            return
+        dlg = EngineOptionsDialog(self.controller, 1, engine_id=eid, parent=self)
+        dlg.exec()
+
     def _show_installed_context_menu(self, pos: Any) -> None:
         item = self.installed_list.itemAt(pos)
         if item is None:
@@ -542,25 +607,35 @@ class EngineManagerDialog(QDialog):
         if not eid:
             return
         menu = QMenu(self)
+        act_play_b = QAction(bi("Play vs this Engine (You 1st — Black)", "เล่นกับเอนจินนี้ (คุณเดินก่อน — ดำ)"), menu)
+        act_play_b.triggered.connect(lambda: self.controller.play_vs_engine(engine_id=eid, human_side="black", reset_game=True))
+        menu.addAction(act_play_b)
+        act_play_r = QAction(bi("Play vs this Engine (Bot 1st — Red)", "เล่นกับเอนจินนี้ (บอทเดินก่อน — แดง)"), menu)
+        act_play_r.triggered.connect(lambda: self.controller.play_vs_engine(engine_id=eid, human_side="red", reset_game=True))
+        menu.addAction(act_play_r)
+        act_opts = QAction(bi("Configure Options (Threads/Hash)...", "ตั้งค่าตัวเลือก (Threads/Hash)..."), menu)
+        act_opts.triggered.connect(lambda: EngineOptionsDialog(self.controller, 1, engine_id=eid, parent=self).exec())
+        menu.addAction(act_opts)
+        menu.addSeparator()
         for s in range(1, 5):
-            act = QAction(_bi(f"Use as Engine {s}", f"ใช้งานเป็นเอนจินช่อง {s}"), menu)
+            act = QAction(bi(f"Use as Engine {s}", f"ใช้งานเป็นเอนจินช่อง {s}"), menu)
             act.triggered.connect(lambda _=False, slot=s: self.controller.load_engine_slot(slot, eid))
             menu.addAction(act)
         menu.addSeparator()
-        act_verify = QAction(_bi("Verify Engine", "ตรวจสอบเอนจิน"), menu)
+        act_verify = QAction(bi("Verify Engine", "ตรวจสอบเอนจิน"), menu)
         act_verify.triggered.connect(lambda: self.controller.verify_engine_async(eid))
         menu.addAction(act_verify)
-        act_speed = QAction(_bi("FreedMark SpeedTest", "ทดสอบความเร็ว FreedMark"), menu)
-        act_speed.triggered.connect(lambda: self.controller.speedtest_engine_async(eid))
+        act_speed = QAction(bi("FreedMark SpeedTest", "ทดสอบความเร็ว FreedMark"), menu)
+        act_speed.triggered.connect(lambda: self.controller.speedtest_engine_async(eid, source="dialog"))
         menu.addAction(act_speed)
         menu.addSeparator()
-        act_rm = QAction(_bi("Remove", "ลบออกจากรายการ"), menu)
+        act_rm = QAction(bi("Remove", "ลบออกจากรายการ"), menu)
         act_rm.triggered.connect(lambda: self._confirm_delete_engine(eid))
         menu.addAction(act_rm)
         menu.exec(self.installed_list.mapToGlobal(pos))
 
     def _on_auto_discover(self) -> None:
-        self.diag_output.appendPlainText(_bi("Running local engine auto-discovery...", "กำลังค้นหาเอนจินในเครื่อง..."))
+        self.diag_output.appendPlainText(bi("Running local engine auto-discovery...", "กำลังค้นหาเอนจินในเครื่อง..."))
         self.controller.auto_discover_engines(save=True)
 
     def _on_verify_selected(self) -> None:
@@ -569,7 +644,7 @@ class EngineManagerDialog(QDialog):
             QMessageBox.information(
                 self,
                 tr("dlg_engine_mgmt"),
-                _bi("Select an installed engine first.", "กรุณาเลือกเอนจินจากรายการก่อน"),
+                bi("Select an installed engine first.", "กรุณาเลือกเอนจินจากรายการก่อน"),
             )
             return
         self.diag_output.appendPlainText(f"Verifying {eid} ...")
@@ -580,7 +655,7 @@ class EngineManagerDialog(QDialog):
         self.diag_output.appendPlainText(
             f"Running FreedMark SpeedTest ({eid or 'Core Perft only'}) ..."
         )
-        self.controller.speedtest_engine_async(eid)
+        self.controller.speedtest_engine_async(eid, source="dialog")
 
     # ------------------------------------------------------------------
     # Details Tab Actions
@@ -605,10 +680,10 @@ class EngineManagerDialog(QDialog):
         cmd = list(eng.get("command") or [])
         if proto == "adapter" and eng.get("adapter_path"):
             self.ed_exe.setText(str(eng.get("adapter_path", "")))
-            self.ed_args.setText(" ".join(cmd))
+            self.ed_args.setText(_format_cli_args(cmd))
         else:
             self.ed_exe.setText(cmd[0] if cmd else "")
-            self.ed_args.setText(" ".join(cmd[1:]) if len(cmd) > 1 else "")
+            self.ed_args.setText(_format_cli_args(cmd[1:]) if len(cmd) > 1 else "")
         self.ed_workdir.setText(str(eng.get("working_dir", "")))
         self.ed_author.setText(str(eng.get("author", "")))
         meta = eng.get("metadata") or {}
@@ -637,9 +712,20 @@ class EngineManagerDialog(QDialog):
         eng = next((e for e in self._engines if e.get("id") == self._selected_detail_id), None)
         if not eng:
             return
-        copy_data = dict(eng)
-        copy_data["name"] = f"{eng.get('name', 'Engine')} (Copy)"
-        copy_data["id"] = ""
+        existing_ids = {str(e.get("id") or "").strip().lower() for e in self._engines}
+        base_slug = f"{eng.get('id', 'engine')}-copy"
+        cand_id = base_slug
+        suffix = 1
+        while cand_id.lower() in existing_ids:
+            suffix += 1
+            cand_id = f"{base_slug}-{suffix}"
+        copy_data = copy.deepcopy(eng)
+        copy_data["id"] = cand_id
+        copy_data["name"] = (
+            f"{eng.get('name', 'Engine')} (Copy)"
+            if suffix == 1
+            else f"{eng.get('name', 'Engine')} (Copy {suffix})"
+        )
         copy_data["verified"] = False
         created = self.controller.register_engine(copy_data)
         self._selected_detail_id = created.get("id")
@@ -652,8 +738,8 @@ class EngineManagerDialog(QDialog):
     def _confirm_delete_engine(self, eid: str) -> None:
         reply = QMessageBox.question(
             self,
-            _bi("Delete Engine", "ลบเอนจิน"),
-            _bi(f"Remove engine '{eid}' from MakhosArena?", f"ต้องการลบเอนจิน '{eid}' ออกจากรายการหรือไม่?"),
+            bi("Delete Engine", "ลบเอนจิน"),
+            bi(f"Remove engine '{eid}' from MakhosArena?", f"ต้องการลบเอนจิน '{eid}' ออกจากรายการหรือไม่?"),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if reply == QMessageBox.StandardButton.Yes:
@@ -668,16 +754,12 @@ class EngineManagerDialog(QDialog):
             QMessageBox.warning(
                 self,
                 tr("dlg_engine_mgmt"),
-                _bi("Engine name is required.", "กรุณาระบุชื่อเอนจิน"),
+                bi("Engine name is required.", "กรุณาระบุชื่อเอนจิน"),
             )
             return
         proto = self.cb_protocol.currentText().strip().lower()
         exe = self.ed_exe.text().strip()
-        args_text = self.ed_args.text().strip()
-        try:
-            args_list = shlex.split(args_text, posix=False) if args_text else []
-        except ValueError:
-            args_list = args_text.split()
+        args_list = _parse_cli_args(self.ed_args.text())
 
         if proto == "adapter":
             cmd = args_list
@@ -686,8 +768,20 @@ class EngineManagerDialog(QDialog):
             cmd = ([exe] if exe else []) + args_list
             adapter_path = ""
 
+        existing = (
+            next((e for e in self._engines if e.get("id") == self._selected_detail_id), None)
+            if self._selected_detail_id
+            else None
+        )
+        merged_meta = dict((existing or {}).get("metadata") or {})
+        merged_meta["country"] = self.ed_country.text().strip()
+
+        target_id = self.ed_id.text().strip()
+        if existing is not None and not target_id:
+            target_id = str(existing.get("id") or "")
+
         payload: dict[str, Any] = {
-            "id": self.ed_id.text().strip(),
+            "id": target_id,
             "name": name,
             "protocol": proto,
             "command": cmd,
@@ -696,23 +790,50 @@ class EngineManagerDialog(QDialog):
             "author": self.ed_author.text().strip(),
             "notes": self.ed_notes.text().strip(),
             "enabled": self.chk_enabled.isChecked(),
-            "metadata": {"country": self.ed_country.text().strip()},
+            "metadata": merged_meta,
         }
         try:
-            if self._selected_detail_id and self._selected_detail_id == payload["id"]:
-                saved = self.controller.update_engine(self._selected_detail_id, payload)
+            if existing is not None and self._selected_detail_id == target_id:
+                # Only send actually changed fields so editing name/notes does not reload running slots
+                diff_patch: dict[str, Any] = {}
+                for k in (
+                    "name",
+                    "protocol",
+                    "command",
+                    "working_dir",
+                    "adapter_path",
+                    "author",
+                    "notes",
+                    "enabled",
+                    "metadata",
+                ):
+                    if payload[k] != existing.get(k):
+                        diff_patch[k] = payload[k]
+                saved = self.controller.update_engine(self._selected_detail_id, diff_patch)
             else:
+                if existing is not None:
+                    # Preserve existing engine options & discovered metadata when saving under a new ID
+                    for preserve_key in (
+                        "options",
+                        "discovered_options",
+                        "env",
+                        "adapter_kwargs",
+                        "verified",
+                        "verified_utc",
+                    ):
+                        if preserve_key in existing:
+                            payload[preserve_key] = copy.deepcopy(existing[preserve_key])
                 saved = self.controller.register_engine(payload)
             self._selected_detail_id = saved.get("id")
-            self.status_lbl.setText(_bi(f"Saved engine: {saved.get('name')}", f"บันทึกเอนจินแล้ว: {saved.get('name')}"))
+            self.status_lbl.setText(bi(f"Saved engine: {saved.get('name')}", f"บันทึกเอนจินแล้ว: {saved.get('name')}"))
             self._reload_engines()
         except Exception as exc:
-            QMessageBox.critical(self, _bi("Save Failed", "บันทึกไม่สำเร็จ"), str(exc))
+            QMessageBox.critical(self, bi("Save Failed", "บันทึกไม่สำเร็จ"), str(exc))
 
     def _browse_executable(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self,
-            _bi("Select Engine Executable or Adapter", "เลือกไฟล์เอนจิน"),
+            bi("Select Engine Executable or Adapter", "เลือกไฟล์เอนจิน"),
             self.ed_workdir.text() or "",
             "Executables (*.exe *.py *.bat *.cmd);;All Files (*)",
         )
@@ -725,7 +846,7 @@ class EngineManagerDialog(QDialog):
 
     def _browse_workdir(self) -> None:
         folder = QFileDialog.getExistingDirectory(
-            self, _bi("Select Working Directory", "เลือกโฟลเดอร์ทำงาน"), self.ed_workdir.text() or ""
+            self, bi("Select Working Directory", "เลือกโฟลเดอร์ทำงาน"), self.ed_workdir.text() or ""
         )
         if folder:
             self.ed_workdir.setText(folder)
@@ -733,7 +854,7 @@ class EngineManagerDialog(QDialog):
     def _browse_eval_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self,
-            _bi("Select Common EvalFile / NNUE", "เลือกไฟล์ NNUE / EvalFile"),
+            bi("Select Common EvalFile / NNUE", "เลือกไฟล์ NNUE / EvalFile"),
             "",
             "NNUE / Network (*.nnue *.bin *.net *.pt *.onnx);;All Files (*)",
         )
@@ -742,7 +863,7 @@ class EngineManagerDialog(QDialog):
 
     def _browse_tb_dir(self) -> None:
         folder = QFileDialog.getExistingDirectory(
-            self, _bi("Select Tablebase Directory", "เลือกโฟลเดอร์ Tablebase"), self.ed_ovr_tb.text() or ""
+            self, bi("Select Tablebase Directory", "เลือกโฟลเดอร์ Tablebase"), self.ed_ovr_tb.text() or ""
         )
         if folder:
             self.ed_ovr_tb.setText(folder)
@@ -756,11 +877,9 @@ class EngineManagerDialog(QDialog):
             "hash_mb": int(self.sp_ovr_hash.value()),
             "threads": int(self.sp_ovr_threads.value()),
             "tb_dir": self.ed_ovr_tb.text().strip(),
+            "eval_file": self.ed_ovr_eval.text().strip(),
             "own_book": self.chk_ovr_own_book.isChecked(),
         }
-        eval_text = self.ed_ovr_eval.text().strip()
-        if eval_text:
-            ovr_patch["isa_tier"] = eval_text
         self.controller.update_overrides(ovr_patch)
         self.controller.update_settings(
             {
@@ -771,7 +890,7 @@ class EngineManagerDialog(QDialog):
                 "autoflag": self.chk_autoflag.isChecked(),
             }
         )
-        self.status_lbl.setText(_bi("Settings applied.", "บันทึกการตั้งค่าแล้ว"))
+        self.status_lbl.setText(bi("Settings applied.", "บันทึกการตั้งค่าแล้ว"))
 
     def _on_ok(self) -> None:
         self._apply_global_and_options()
@@ -814,8 +933,8 @@ class EngineManagerDialog(QDialog):
             eng = res.get("engine")
             if isinstance(eng, dict):
                 line += (
-                    f" | {eng.get('name')}: depth {eng.get('depth')}, "
-                    f"{eng.get('nodes')} nodes, {eng.get('nps', 0):,} nps, "
+                    f" | {eng.get('name')} [T{eng.get('threads', 1)}]: depth {eng.get('depth')}, "
+                    f"{eng.get('nodes', 0):,} nodes, {eng.get('nps', 0):,} nps, "
                     f"best={eng.get('best_move')}"
                 )
             self.diag_output.appendPlainText(line)
@@ -853,6 +972,8 @@ class EngineOptionsDialog(QDialog):
         controller: Any,
         slot_num: int,
         parent: QWidget | None = None,
+        *,
+        engine_id: str | None = None,
     ) -> None:
         super().__init__(parent)
         self.controller = controller
@@ -861,30 +982,92 @@ class EngineOptionsDialog(QDialog):
 
         slots = self.controller.get_loaded_slots() or {}
         slot_key = f"engine{self.slot_num}"
-        self._slot_info = dict(slots.get(slot_key) or {})
-        self._engine_id = str(self._slot_info.get("engine_id") or "")
+        raw_slot_info = dict(slots.get(slot_key) or {})
+        explicit_eid = str(engine_id or "").strip()
+
+        if explicit_eid:
+            self._engine_id = explicit_eid
+            if raw_slot_info.get("engine_id") == self._engine_id:
+                self._slot_info = raw_slot_info
+            else:
+                matched_slot: dict[str, Any] = {}
+                for s_num in range(1, 5):
+                    cand = slots.get(f"engine{s_num}") or {}
+                    if cand.get("engine_id") == self._engine_id:
+                        matched_slot = dict(cand)
+                        self.slot_num = s_num
+                        break
+                self._slot_info = matched_slot
+        else:
+            self._slot_info = raw_slot_info
+            self._engine_id = str(self._slot_info.get("engine_id") or "").strip()
+
+        # Fallback: if Slot 1 is not loaded yet, configure active bot opponent or first registered engine
+        if not self._engine_id and self.slot_num == 1:
+            for cand in (
+                getattr(self.controller, "red_controller", ""),
+                getattr(self.controller, "black_controller", ""),
+            ):
+                if cand and cand != "human" and self.controller.get_engine(cand) is not None:
+                    self._engine_id = cand
+                    break
+            if not self._engine_id:
+                engines = self.controller.list_engines() or []
+                if engines:
+                    self._engine_id = str(engines[0].get("id") or "")
+
+        self._slot_live = bool(
+            self._slot_info.get("running")
+            and self._engine_id
+            and self._slot_info.get("engine_id") == self._engine_id
+        )
+
         self._engine_cfg = (
             self.controller.get_engine(self._engine_id) if self._engine_id else None
         )
         engine_name = (
-            self._slot_info.get("name")
-            or (self._engine_cfg.name if self._engine_cfg else f"Slot {self.slot_num}")
+            (self._engine_cfg.name if self._engine_cfg else "")
+            or self._slot_info.get("name")
+            or f"Slot {self.slot_num}"
         )
 
         self.setWindowTitle(tr("dlg_engine_opts", name=engine_name))
-        self.resize(500, 440)
-        self.setMinimumSize(420, 320)
+        self.resize(520, 460)
+        self.setMinimumSize(430, 340)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 8, 8, 8)
         root.setSpacing(6)
 
-        header = QLabel(
-            f"<b>Slot {self.slot_num}</b>: {engine_name} "
-            f"({str(self._slot_info.get('protocol') or (self._engine_cfg.protocol if self._engine_cfg else '-')).upper()})",
-            self,
-        )
+        proto_label = str(
+            (self._engine_cfg.protocol if self._engine_cfg else None)
+            or self._slot_info.get("protocol")
+            or "-"
+        ).upper()
+        if self._slot_info and self._slot_info.get("engine_id") == self._engine_id:
+            hdr_html = f"<b>Slot {self.slot_num}</b>: {engine_name} ({proto_label})"
+        else:
+            hdr_html = (
+                f"<b>{engine_name}</b> ({proto_label}) — "
+                + bi("not loaded in analysis slot", "ยังไม่ได้โหลดในช่องวิเคราะห์")
+            )
+        header = QLabel(hdr_html, self)
         root.addWidget(header)
+
+        ovr = self.controller.get_settings().global_overrides
+        if ovr.enabled:
+            warn = QLabel(
+                bi(
+                    f"Note: Global Overrides are ENABLED (Threads={ovr.threads}, Hash={ovr.hash_mb} MB) and override per-engine values. "
+                    "Disable Global Overrides in Engine Management (F11 -> UCI/TCI Global) to use per-engine Threads/Hash.",
+                    f"หมายเหตุ: เปิดใช้งาน 'ตั้งค่ากลาง UCI/TCI' อยู่ (Threads={ovr.threads}, Hash={ovr.hash_mb} MB) "
+                    "ซึ่งจะทับค่าของแต่ละเอนจิน หากต้องการใช้ค่าเฉพาะเอนจินให้ปิดตั้งค่ากลางที่ F11 -> ตั้งค่ากลาง UCI/TCI",
+                ),
+                self,
+            )
+            warn.setWordWrap(True)
+            warn.setStyleSheet("color: #B45309; font-weight: 600; font-size: 8.5pt;")
+            root.addWidget(warn)
 
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
@@ -901,7 +1084,7 @@ class EngineOptionsDialog(QDialog):
         bottom = QHBoxLayout()
         self.btn_clear_hash = QPushButton(tr("act_eng_clear_hash"), self)
         self.btn_clear_hash.clicked.connect(lambda: self.controller.clear_hash(self.slot_num))
-        self.btn_clear_hash.setEnabled(bool(self._engine_id))
+        self.btn_clear_hash.setEnabled(self._slot_live)
         bottom.addWidget(self.btn_clear_hash)
         bottom.addStretch(1)
 
@@ -920,15 +1103,40 @@ class EngineOptionsDialog(QDialog):
         bottom.addWidget(btns)
         root.addLayout(bottom)
 
+    def _synthesize_options_from_saved(self, saved_vals: dict[str, Any]) -> list[dict[str, Any]]:
+        """Synthesize editable option specs from saved config options when not yet probed."""
+        max_cpu = max(32, int(os.cpu_count() or 8))
+        out: list[dict[str, Any]] = []
+        for name, val in saved_vals.items():
+            low = name.lower()
+            if isinstance(val, bool):
+                out.append({"name": name, "opt_type": "check", "default": val})
+            elif isinstance(val, int):
+                if low == "threads":
+                    out.append({"name": name, "opt_type": "spin", "default": val, "min_val": 1, "max_val": max_cpu})
+                elif low == "hash":
+                    out.append({"name": name, "opt_type": "spin", "default": val, "min_val": 4, "max_val": 8192})
+                else:
+                    out.append({"name": name, "opt_type": "spin", "default": val, "min_val": 0, "max_val": 2_147_483_647})
+            elif low == "rules":
+                out.append({"name": name, "opt_type": "combo", "default": str(val), "var_values": ["project", "invincible2"]})
+            else:
+                out.append({"name": name, "opt_type": "string", "default": str(val)})
+        return out
+
     def _populate_options(self) -> None:
-        options_list = list(self._slot_info.get("options") or [])
+        options_list: list[Any] = []
+        if self._slot_info.get("engine_id") == self._engine_id:
+            options_list = list(self._slot_info.get("options") or [])
         if not options_list and self._engine_cfg is not None:
             options_list = list(self._engine_cfg.discovered_options or [])
         saved_vals = dict(self._engine_cfg.options) if self._engine_cfg is not None else {}
+        if not options_list and saved_vals:
+            options_list = self._synthesize_options_from_saved(saved_vals)
 
         if not options_list:
             msg = (
-                _bi(
+                bi(
                     f"No engine loaded in Slot {self.slot_num}, or engine reported no UCI/TCI options.\n"
                     "Load or verify an engine via Engine Management (F11) first.",
                     f"ยังไม่ได้โหลดเอนจินในช่อง {self.slot_num} หรือเอนจินไม่มีตัวเลือก UCI/TCI\n"
@@ -940,6 +1148,7 @@ class EngineOptionsDialog(QDialog):
             self._form.addRow(lbl)
             return
 
+        saved_lower = {str(k).strip().lower(): v for k, v in saved_vals.items()}
         for raw_opt in options_list:
             opt = raw_opt if isinstance(raw_opt, dict) else getattr(raw_opt, "to_dict", lambda: {})()
             name = str(opt.get("name") or "").strip()
@@ -947,7 +1156,7 @@ class EngineOptionsDialog(QDialog):
                 continue
             otype = str(opt.get("opt_type") or opt.get("type") or "string").lower()
             default_val = opt.get("default")
-            cur_val = saved_vals.get(name, default_val)
+            cur_val = saved_lower.get(name.lower(), default_val)
 
             if otype == "spin":
                 w = QSpinBox(self)
@@ -983,6 +1192,7 @@ class EngineOptionsDialog(QDialog):
                 self._option_widgets[name] = (otype, w)
             elif otype == "button":
                 w = QPushButton(name, self)
+                w.setEnabled(self._slot_live)
                 w.clicked.connect(lambda _=False, n=name: self._trigger_button_option(n))
                 self._form.addRow("", w)
                 self._option_widgets[name] = (otype, w)
@@ -993,7 +1203,7 @@ class EngineOptionsDialog(QDialog):
                 self._option_widgets[name] = (otype, w)
 
     def _trigger_button_option(self, opt_name: str) -> None:
-        if not self._engine_id:
+        if not self._slot_live:
             return
         self.controller.send_raw_command(self.slot_num, f"setoption name {opt_name}")
 
@@ -1016,20 +1226,12 @@ class EngineOptionsDialog(QDialog):
         vals = self._collect_option_values()
         if vals:
             try:
+                # update_engine persists options AND safely pushes live setoption to ALL running slots
+                # (engine1..4, play_black, play_white, play_hint) without _io_lock deadlock.
                 self.controller.update_engine(self._engine_id, {"options": vals})
             except Exception as exc:
-                QMessageBox.warning(self, _bi("Save Options", "บันทึกตัวเลือก"), str(exc))
+                QMessageBox.warning(self, bi("Save Options", "บันทึกตัวเลือก"), str(exc))
                 return
-            # Push live setoption commands to running slot
-            if self._slot_info.get("running"):
-                for name, val in vals.items():
-                    if isinstance(val, bool):
-                        v_str = "true" if val else "false"
-                    else:
-                        v_str = str(val)
-                    self.controller.send_raw_command(
-                        self.slot_num, f"setoption name {name} value {v_str}"
-                    )
 
     def _on_ok(self) -> None:
         self._apply_options()

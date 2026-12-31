@@ -9,15 +9,32 @@ in the system browser) and ``--headless`` (server-only) modes for Linux/macOS/CI
 from __future__ import annotations
 
 import asyncio
+import ipaddress
+import logging
 from pathlib import Path
 import shutil
 import signal
 import sys
 import threading
 import time
+from typing import TYPE_CHECKING
 import webbrowser
 
-from .server import ArenaServer
+if TYPE_CHECKING:
+    from .server import ArenaServer
+
+logger = logging.getLogger(__name__)
+
+
+def is_loopback_host(host: str) -> bool:
+    """Return True if *host* resolves to a local loopback address."""
+    h = (host or "").strip().strip("[]").lower()
+    if h in ("localhost", "127.0.0.1", "::1"):
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
 
 _WIN_APP_BROWSERS = (
     Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
@@ -73,8 +90,8 @@ def _run_server_in_thread(
         finally:
             try:
                 loop.run_until_complete(server.stop())
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Error stopping server during thread teardown: %s", exc)
             loop.close()
 
     thread = threading.Thread(target=_target, name="makhos-arena-server", daemon=True)
@@ -121,7 +138,17 @@ def launch_desktop(
             ) from exc
         return int(run_qt_app(data_dir=data_dir, width=width, height=height))
 
-    # --browser or --headless modes run the aiohttp server
+    # --browser or --headless modes run the aiohttp server (lazy import keeps aiohttp out of desktop mode)
+    if not is_loopback_host(host):
+        warn_msg = (
+            f"WARNING: Binding MakhosArena web server to non-loopback host '{host}' "
+            "exposes local engine execution and game APIs without authentication."
+        )
+        logger.warning(warn_msg)
+        _log(warn_msg)
+
+    from .server import ArenaServer
+
     server = ArenaServer(host=host, port=port, data_dir=data_dir)
     ready = threading.Event()
     error_box: list[BaseException | None] = [None]
@@ -130,38 +157,33 @@ def launch_desktop(
     ready.wait(timeout=15.0)
     if error_box[0] is not None:
         raise RuntimeError(f"MakhosArena server failed to start: {error_box[0]}") from error_box[0]
-    if not server.url:
+    if not ready.is_set() or server.port <= 0:
         _stop_server_thread(thread, loop_box)
         raise RuntimeError("MakhosArena server did not bind a listening port")
 
     url = server.url
     _log(f"MakhosArena running at {url} (mode={mode})")
 
-    try:
-        if mode == "headless":
-            stop_flag = threading.Event()
+    stop_flag = threading.Event()
 
-            def _handle_sig(_signum, _frame) -> None:
-                stop_flag.set()
+    def _handle_sig(_signum, _frame) -> None:
+        stop_flag.set()
 
-            for sig in (signal.SIGINT, signal.SIGTERM):
-                try:
-                    signal.signal(sig, _handle_sig)
-                except (ValueError, OSError):
-                    pass
-            try:
-                while not stop_flag.is_set() and thread.is_alive():
-                    time.sleep(0.25)
-            except KeyboardInterrupt:
-                pass
-            return 0
-
-        # Explicit --browser mode.
-        webbrowser.open(url)
-        _log("Press Ctrl+C to stop MakhosArena.")
+    for sig in (signal.SIGINT, signal.SIGTERM):
         try:
-            while thread.is_alive():
-                time.sleep(0.3)
+            signal.signal(sig, _handle_sig)
+        except (ValueError, OSError):
+            pass
+
+    try:
+        if mode != "headless":
+            # Explicit --browser mode.
+            webbrowser.open(url)
+            _log("Press Ctrl+C to stop MakhosArena.")
+
+        try:
+            while not stop_flag.is_set() and thread.is_alive():
+                time.sleep(0.25)
         except KeyboardInterrupt:
             pass
         return 0

@@ -11,10 +11,11 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 import inspect
+import logging
 import math
 from typing import Any, Callable, Mapping, Sequence
 
-from .core import BLACK, RED, Move, State, apply_move, legal_moves
+from .core import BLACK, RED, Move, State, legal_moves
 from .pdn import (
     PdnGame,
     PdnMove,
@@ -22,6 +23,8 @@ from .pdn import (
     format_pdn_game,
     parse_move_annotation,
 )
+
+logger = logging.getLogger(__name__)
 
 MATE_CP_CAP = 10000
 ACPL_CLAMP = 1000
@@ -205,15 +208,38 @@ def _make_tc_arg(movetime_ms: int, depth: int | None) -> dict[str, Any]:
     return tc
 
 
+def _build_go_kwargs(
+    go_fn: Callable[..., Any],
+    *,
+    rules_profile: str,
+    start_state: State | None,
+) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {}
+    try:
+        params = inspect.signature(go_fn).parameters
+    except (TypeError, ValueError):
+        return kwargs
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    if has_var_kw or "rules_profile" in params:
+        kwargs["rules_profile"] = rules_profile
+    if start_state is not None and (has_var_kw or "start_state" in params):
+        kwargs["start_state"] = start_state
+    return kwargs
+
+
 def _call_engine_sync(
     engine: Any,
     state: State,
     history: Sequence[Move],
     tc: dict[str, Any],
+    *,
+    rules_profile: str = "project",
+    start_state: State | None = None,
 ) -> dict[str, Any]:
     go_fn = getattr(engine, "go", None)
     if callable(go_fn):
-        res = go_fn(state, history, tc)
+        go_kw = _build_go_kwargs(go_fn, rules_profile=rules_profile, start_state=start_state)
+        res = go_fn(state, history, tc, **go_kw)
         if inspect.isawaitable(res):
             raise RuntimeError(
                 "EngineDriver.go() is async; use annotate_game_async() instead"
@@ -227,14 +253,18 @@ async def _call_engine_async(
     state: State,
     history: Sequence[Move],
     tc: dict[str, Any],
+    *,
+    rules_profile: str = "project",
+    start_state: State | None = None,
 ) -> dict[str, Any]:
     go_fn = getattr(engine, "go", None)
     if not callable(go_fn):
         raise TypeError("engine must expose a callable go(state, history, tc) method")
+    go_kw = _build_go_kwargs(go_fn, rules_profile=rules_profile, start_state=start_state)
     if inspect.iscoroutinefunction(go_fn):
-        res = await go_fn(state, history, tc)
+        res = await go_fn(state, history, tc, **go_kw)
     else:
-        res = await asyncio.to_thread(go_fn, state, history, tc)
+        res = await asyncio.to_thread(go_fn, state, history, tc, **go_kw)
         if inspect.isawaitable(res):
             res = await res
     return _extract_result_metrics(res)
@@ -417,6 +447,40 @@ def _finalize_review(
     )
 
 
+def _prepare_annotation_plan(
+    game: PdnGame,
+    *,
+    sides: str,
+    start_ply: int,
+    end_ply: int | None,
+) -> tuple[tuple[State, ...], str, int, int, list[int]]:
+    norm_sides = str(sides or "both").strip().lower()
+    if norm_sides not in ("both", "black", "red"):
+        raise ValueError(f"sides must be 'both', 'black', or 'red' (got {sides!r})")
+    states = game.all_states()
+    total_plies = len(game.moves)
+    hi_ply = total_plies if end_ply is None else min(total_plies, int(end_ply))
+    lo_ply = max(1, int(start_ply))
+
+    needed_indices: list[int] = []
+    seen: set[int] = set()
+    for ply_idx in range(lo_ply, hi_ply + 1):
+        pm = game.moves[ply_idx - 1]
+        side_match = (
+            norm_sides == "both"
+            or (norm_sides == "black" and pm.player == BLACK)
+            or (norm_sides == "red" and pm.player == RED)
+        )
+        if not side_match:
+            continue
+        for pos_idx in (ply_idx - 1, ply_idx):
+            if pos_idx not in seen and legal_moves(states[pos_idx]):
+                seen.add(pos_idx)
+                needed_indices.append(pos_idx)
+    needed_indices.sort()
+    return states, norm_sides, lo_ply, hi_ply, needed_indices
+
+
 def annotate_game(
     game: PdnGame,
     engine: Any,
@@ -430,30 +494,15 @@ def annotate_game(
     cancel_check: Callable[[], bool] | None = None,
 ) -> GameReview:
     """Synchronously analyze & annotate a PdnGame with an EngineDriver."""
-    states = game.all_states()
+    if not callable(getattr(engine, "go", None)):
+        raise TypeError("engine must expose a callable go(state, history, tc) method")
+    states, norm_sides, lo_ply, hi_ply, needed_indices = _prepare_annotation_plan(
+        game, sides=sides, start_ply=start_ply, end_ply=end_ply
+    )
     total_plies = len(game.moves)
-    hi_ply = total_plies if end_ply is None else min(total_plies, int(end_ply))
-    lo_ply = max(1, int(start_ply))
     tc = _make_tc_arg(movetime_ms, depth)
+    rules_profile = game.rules_profile or "project"
 
-    # Collect every state index we need to evaluate (0..hi_ply).
-    needed_indices: list[int] = []
-    seen: set[int] = set()
-    for ply_idx in range(lo_ply, hi_ply + 1):
-        pm = game.moves[ply_idx - 1]
-        side_match = (
-            sides == "both"
-            or (sides == "black" and pm.player == BLACK)
-            or (sides == "red" and pm.player == RED)
-        )
-        if not side_match:
-            continue
-        for pos_idx in (ply_idx - 1, ply_idx):
-            if pos_idx not in seen and legal_moves(states[pos_idx]):
-                seen.add(pos_idx)
-                needed_indices.append(pos_idx)
-
-    needed_indices.sort()
     position_evals: dict[int, dict[str, Any]] = {}
     move_seq = [pm.move for pm in game.moves]
     total_steps = len(needed_indices)
@@ -463,7 +512,17 @@ def annotate_game(
             break
         st = states[pos_idx]
         hist = tuple(move_seq[:pos_idx])
-        position_evals[pos_idx] = _call_engine_sync(engine, st, hist, tc)
+        try:
+            position_evals[pos_idx] = _call_engine_sync(
+                engine,
+                st,
+                hist,
+                tc,
+                rules_profile=rules_profile,
+                start_state=game.start,
+            )
+        except Exception as exc:
+            logger.warning("Auto-annotator ply %d evaluation failed: %s", pos_idx, exc)
         if on_progress is not None:
             on_progress(step, total_steps)
 
@@ -478,7 +537,7 @@ def annotate_game(
             "pv": (),
         }
 
-    return _finalize_review(game, states, position_evals, sides, lo_ply, hi_ply)
+    return _finalize_review(game, states, position_evals, norm_sides, lo_ply, hi_ply)
 
 
 async def annotate_game_async(
@@ -494,29 +553,15 @@ async def annotate_game_async(
     cancel_check: Callable[[], bool] | None = None,
 ) -> GameReview:
     """Async version of ``annotate_game`` for aiohttp / WebSocket GUI handlers."""
-    states = game.all_states()
+    if not callable(getattr(engine, "go", None)):
+        raise TypeError("engine must expose a callable go(state, history, tc) method")
+    states, norm_sides, lo_ply, hi_ply, needed_indices = _prepare_annotation_plan(
+        game, sides=sides, start_ply=start_ply, end_ply=end_ply
+    )
     total_plies = len(game.moves)
-    hi_ply = total_plies if end_ply is None else min(total_plies, int(end_ply))
-    lo_ply = max(1, int(start_ply))
     tc = _make_tc_arg(movetime_ms, depth)
+    rules_profile = game.rules_profile or "project"
 
-    needed_indices: list[int] = []
-    seen: set[int] = set()
-    for ply_idx in range(lo_ply, hi_ply + 1):
-        pm = game.moves[ply_idx - 1]
-        side_match = (
-            sides == "both"
-            or (sides == "black" and pm.player == BLACK)
-            or (sides == "red" and pm.player == RED)
-        )
-        if not side_match:
-            continue
-        for pos_idx in (ply_idx - 1, ply_idx):
-            if pos_idx not in seen and legal_moves(states[pos_idx]):
-                seen.add(pos_idx)
-                needed_indices.append(pos_idx)
-
-    needed_indices.sort()
     position_evals: dict[int, dict[str, Any]] = {}
     move_seq = [pm.move for pm in game.moves]
     total_steps = len(needed_indices)
@@ -526,7 +571,17 @@ async def annotate_game_async(
             break
         st = states[pos_idx]
         hist = tuple(move_seq[:pos_idx])
-        position_evals[pos_idx] = await _call_engine_async(engine, st, hist, tc)
+        try:
+            position_evals[pos_idx] = await _call_engine_async(
+                engine,
+                st,
+                hist,
+                tc,
+                rules_profile=rules_profile,
+                start_state=game.start,
+            )
+        except Exception as exc:
+            logger.warning("Async auto-annotator ply %d evaluation failed: %s", pos_idx, exc)
         if on_progress is not None:
             cb_res = on_progress(step, total_steps)
             if inspect.isawaitable(cb_res):
@@ -542,7 +597,7 @@ async def annotate_game_async(
             "pv": (),
         }
 
-    return _finalize_review(game, states, position_evals, sides, lo_ply, hi_ply)
+    return _finalize_review(game, states, position_evals, norm_sides, lo_ply, hi_ply)
 
 
 def annotate_pdn_batch(

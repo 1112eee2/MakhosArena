@@ -42,6 +42,8 @@ from .base import (
     parse_info_line,
     parse_uci_option_line,
     resolve_engine_move,
+    sanitize_protocol_command,
+    select_best_search_info,
 )
 
 
@@ -85,6 +87,11 @@ class TciDriver(EngineDriver):
         self._stderr_thread: threading.Thread | None = None
         self._stdin_lock = threading.Lock()
         self._searching = threading.Event()
+        self._infinite_active = threading.Event()
+        self._stop_send_lock = threading.Lock()
+        self._stop_sent_for_search: bool = False
+        self._applied_options: dict[str, Any] = {}
+        self._current_multipv: int = 1
 
     def _drain_stderr(self, stream: Any) -> None:
         try:
@@ -96,6 +103,9 @@ class TciDriver(EngineDriver):
             pass
 
     def _send(self, cmd: str) -> None:
+        cleaned = sanitize_protocol_command(cmd)
+        if not cleaned:
+            return
         with self._stdin_lock:
             proc = self._proc
             if proc is None or proc.stdin is None:
@@ -104,8 +114,8 @@ class TciDriver(EngineDriver):
                 raise EngineProcessError(
                     f"TCI engine {self.engine_id!r} exited with code {proc.returncode}"
                 )
-            self._record_debug("out", cmd)
-            proc.stdin.write(cmd + "\n")
+            self._record_debug("out", cleaned)
+            proc.stdin.write(cleaned + "\n")
             proc.stdin.flush()
 
     def _send_stop_best_effort(self) -> None:
@@ -114,6 +124,13 @@ class TciDriver(EngineDriver):
                 self._send("stop")
         except Exception:
             pass
+
+    def _send_stop_once(self) -> None:
+        with self._stop_send_lock:
+            if self._stop_sent_for_search:
+                return
+            self._stop_sent_for_search = True
+        self._send_stop_best_effort()
 
     def _readline(self, timeout_sec: float) -> str:
         proc = self._proc
@@ -174,67 +191,103 @@ class TciDriver(EngineDriver):
                 env=env,
                 **popen_kwargs,
             )
-            if self._proc.stdout is not None:
-                self._stdout_reader = StdoutLineReader(
-                    self._proc.stdout,
-                    name=f"tci-stdout-{self.engine_id}",
-                )
-            if self._proc.stderr is not None:
-                self._stderr_thread = threading.Thread(
-                    target=self._drain_stderr,
-                    args=(self._proc.stderr,),
-                    name=f"tci-stderr-{self.engine_id}",
-                    daemon=True,
-                )
-                self._stderr_thread.start()
-
-            self.options = []
-            self._send("tci")
-            deadline = time.perf_counter() + self._startup_timeout_sec
-            while True:
-                rem = deadline - time.perf_counter()
-                if rem <= 0.0:
-                    self.close()
-                    raise EngineTimeoutError(
-                        f"TCI engine {self.engine_id!r} timed out waiting for tciok"
+            try:
+                if self._proc.stdout is not None:
+                    self._stdout_reader = StdoutLineReader(
+                        self._proc.stdout,
+                        name=f"tci-stdout-{self.engine_id}",
                     )
-                line = self._readline(rem)
-                if line.startswith("id name "):
-                    self.name = line[len("id name ") :].strip() or self.name
-                elif line.startswith("id author "):
-                    self.author = line[len("id author ") :].strip() or self.author
-                elif line.startswith("option "):
-                    opt = parse_uci_option_line(line)
-                    if opt is not None:
-                        self.options.append(opt)
-                elif line == "tciok":
-                    break
+                if self._proc.stderr is not None:
+                    self._stderr_thread = threading.Thread(
+                        target=self._drain_stderr,
+                        args=(self._proc.stderr,),
+                        name=f"tci-stderr-{self.engine_id}",
+                        daemon=True,
+                    )
+                    self._stderr_thread.start()
 
-            # Always enforce Thai ruleset first, then configured options & overrides
-            known = {o.name.lower(): o.name for o in self.options}
-            if "ruleset" in known:
-                self._send(f"setoption name {known['ruleset']} value thai")
-            for opt_name, opt_val in self.config.options.items():
-                val_str = "true" if isinstance(opt_val, bool) and opt_val else (
-                    "false" if isinstance(opt_val, bool) else str(opt_val)
-                )
-                self._send(f"setoption name {opt_name} value {val_str}")
-            self.apply_overrides(self._overrides)
-            self._wait_ready(self._startup_timeout_sec)
+                self.options = []
+                self._send("tci")
+                deadline = time.perf_counter() + self._startup_timeout_sec
+                while True:
+                    rem = deadline - time.perf_counter()
+                    if rem <= 0.0:
+                        raise EngineTimeoutError(
+                            f"TCI engine {self.engine_id!r} timed out waiting for tciok"
+                        )
+                    line = self._readline(rem)
+                    if line.startswith("id name "):
+                        self.name = line[len("id name ") :].strip() or self.name
+                    elif line.startswith("id author "):
+                        self.author = line[len("id author ") :].strip() or self.author
+                    elif line.startswith("option "):
+                        opt = parse_uci_option_line(line)
+                        if opt is not None:
+                            self.options.append(opt)
+                    elif line == "tciok":
+                        break
+
+                self._current_multipv = 1
+                for opt in self.options:
+                    if opt.name.lower() == "multipv" and opt.default is not None:
+                        try:
+                            self._current_multipv = max(1, int(opt.default))
+                        except (TypeError, ValueError):
+                            pass
+                        break
+
+                # Always enforce Thai ruleset first, then configured options & overrides
+                known = {o.name.lower(): o.name for o in self.options}
+                if "ruleset" in known:
+                    self._set_option_unlocked(known["ruleset"], "thai")
+                for opt_name, opt_val in self.config.options.items():
+                    self._set_option_unlocked(opt_name, opt_val)
+                self.apply_overrides(self._overrides)
+                self._wait_ready(self._startup_timeout_sec)
+            except BaseException:
+                self.close()
+                raise
 
     def is_running(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
 
+    def _canonical_option_name(self, name: str) -> str:
+        known = {o.name.lower(): o.name for o in self.options}
+        return known.get(name.strip().lower(), name.strip())
+
+    def _set_option_unlocked(self, name: str, value: Any) -> None:
+        if not self.is_running():
+            return
+        canon = sanitize_protocol_command(self._canonical_option_name(name))
+        if not canon:
+            return
+        if value is None:
+            self._send(f"setoption name {canon}")
+            return
+        raw_val = (
+            "true"
+            if isinstance(value, bool) and value
+            else ("false" if isinstance(value, bool) else str(value))
+        )
+        val_str = sanitize_protocol_command(raw_val)
+        self._applied_options[canon] = value
+        if canon.lower() == "multipv":
+            try:
+                self._current_multipv = max(1, int(value))
+            except (TypeError, ValueError):
+                pass
+        if val_str:
+            self._send(f"setoption name {canon} value {val_str}")
+        else:
+            self._send(f"setoption name {canon} value")
+
     def set_option(self, name: str, value: Any) -> None:
+        if self._analysis_thread is not None and self._analysis_thread.is_alive():
+            self.stop_search()
         with self._io_lock:
             if not self.is_running():
                 return
-            val_str = (
-                "true"
-                if isinstance(value, bool) and value
-                else ("false" if isinstance(value, bool) else str(value))
-            )
-            self._send(f"setoption name {name} value {val_str}")
+            self._set_option_unlocked(name, value)
             self._wait_ready(15.0)
 
     def new_game(self, rules_profile: str = "project") -> None:
@@ -246,11 +299,29 @@ class TciDriver(EngineDriver):
             self._send("tcinewgame")
             self._wait_ready(self._startup_timeout_sec)
 
-    def _send_position_unlocked(self, state: State, history: Sequence[Move]) -> None:
+    def _send_position_unlocked(
+        self,
+        state: State,
+        history: Sequence[Move],
+        start_state: State | None = None,
+    ) -> None:
+        default_start = initial_state()
+        if start_state is not None and (
+            start_state.board != default_start.board
+            or start_state.turn != default_start.turn
+            or start_state.reversible_plies != 0
+        ):
+            if history and history_reaches_state(state, history, start_state=start_state):
+                moves_text = " ".join(m.notation for m in history)
+                self._send(f"position fen {state_to_tci_fen(start_state)} moves {moves_text}")
+                return
+            if not history and state.board == start_state.board and state.turn == start_state.turn:
+                self._send(f"position fen {state_to_tci_fen(start_state)}")
+                return
         if history and history_reaches_state(state, history):
             moves_text = " ".join(m.notation for m in history)
             self._send(f"position startpos moves {moves_text}")
-        elif not history and state == initial_state():
+        elif not history and state == default_start:
             self._send("position startpos")
         else:
             self._send(f"position fen {state_to_tci_fen(state)}")
@@ -267,6 +338,24 @@ class TciDriver(EngineDriver):
         mt = max(1, int(tc.effective_movetime_ms(state.turn)))
         return f"go movetime {mt}"
 
+    def _recover_from_go_timeout(self, grace_sec: float = 2.0) -> None:
+        self._send_stop_best_effort()
+        got_bestmove = False
+        deadline = time.perf_counter() + grace_sec
+        while time.perf_counter() < deadline and self.is_running():
+            rem = min(0.25, max(0.01, deadline - time.perf_counter()))
+            try:
+                ln = self._readline(rem)
+            except EngineTimeoutError:
+                continue
+            except EngineProcessError:
+                break
+            if ln.startswith("bestmove "):
+                got_bestmove = True
+                break
+        if not got_bestmove:
+            self.close()
+
     def go(
         self,
         state: State,
@@ -274,6 +363,7 @@ class TciDriver(EngineDriver):
         tc: TimeControl | dict[str, Any],
         on_info: Callable[[EngineInfo], None] | None = None,
         rules_profile: str = "project",
+        start_state: State | None = None,
     ) -> SearchResult:
         del rules_profile
         tc = TimeControl.coerce(tc)
@@ -285,8 +375,12 @@ class TciDriver(EngineDriver):
         with self._io_lock:
             if not self.is_running():
                 self.start()
+            known = {o.name.lower(): o.name for o in self.options}
+            if "multipv" in known and self._current_multipv > 1:
+                self._set_option_unlocked(known["multipv"], 1)
+                self._wait_ready(15.0)
             t0 = time.perf_counter()
-            self._send_position_unlocked(state, history)
+            self._send_position_unlocked(state, history, start_state=start_state)
             go_cmd = self._build_go_command(tc, state)
             self._searching.set()
             try:
@@ -300,11 +394,17 @@ class TciDriver(EngineDriver):
                 while True:
                     rem = deadline - time.perf_counter()
                     if rem <= 0.0:
-                        self._send_stop_best_effort()
+                        self._recover_from_go_timeout(2.0)
                         raise EngineTimeoutError(
                             f"TCI engine {self.engine_id!r} exceeded hard timeout ({timeout_sec:.1f}s)"
                         )
-                    line = self._readline(rem)
+                    try:
+                        line = self._readline(rem)
+                    except EngineTimeoutError as exc:
+                        self._recover_from_go_timeout(2.0)
+                        raise EngineTimeoutError(
+                            f"TCI engine {self.engine_id!r} exceeded hard timeout ({timeout_sec:.1f}s)"
+                        ) from exc
                     if not line:
                         continue
                     if line.startswith("info "):
@@ -328,15 +428,11 @@ class TciDriver(EngineDriver):
             )
 
         move = resolve_engine_move(state, raw_move)
-        best_info = (
-            infos[-1]
-            if infos
-            else EngineInfo(
-                time_ms=int(elapsed_ms),
-                pv_moves=[move.notation],
-                engine_id=self.engine_id,
-                slot=self.slot,
-            )
+        best_info = select_best_search_info(infos) or EngineInfo(
+            time_ms=int(elapsed_ms),
+            pv_moves=[move.notation],
+            engine_id=self.engine_id,
+            slot=self.slot,
         )
         return SearchResult(
             move=move,
@@ -353,6 +449,7 @@ class TciDriver(EngineDriver):
         multipv: int = 1,
         on_info: Callable[[EngineInfo], None] | None = None,
         rules_profile: str = "project",
+        start_state: State | None = None,
     ) -> None:
         del rules_profile
         self.stop_search()
@@ -366,39 +463,70 @@ class TciDriver(EngineDriver):
         def _worker() -> None:
             try:
                 with self._io_lock:
+                    if self._analysis_stop.is_set() or not self.is_running():
+                        return
                     known = {o.name.lower(): o.name for o in self.options}
                     if "multipv" in known:
-                        self._send(f"setoption name {known['multipv']} value {max(1, int(multipv))}")
-                        self._wait_ready(10.0)
-                    self._send_position_unlocked(state, history)
+                        req_mpv = max(1, int(multipv))
+                        if self._current_multipv != req_mpv:
+                            self._set_option_unlocked(known["multipv"], req_mpv)
+                            self._wait_ready(10.0)
+                    if self._analysis_stop.is_set() or not self.is_running():
+                        return
+                    self._send_position_unlocked(state, history, start_state=start_state)
+                    with self._stop_send_lock:
+                        self._stop_sent_for_search = False
                     self._send("go infinite")
+                    self._infinite_active.set()
+                    got_bestmove = False
+                    last_emitted: EngineInfo | None = None
+                    last_wdl: str | None = None
+                    try:
+                        while not self._analysis_stop.is_set():
+                            try:
+                                line = self._readline(0.25)
+                            except EngineTimeoutError:
+                                continue
+                            if not line:
+                                continue
+                            if line.startswith("info "):
+                                parsed = parse_info_line(
+                                    line, engine_id=self.engine_id, slot=self.slot
+                                )
+                                if parsed is not None:
+                                    if parsed.wdl and parsed.depth == 0 and not parsed.pv_moves:
+                                        last_wdl = parsed.wdl
+                                        if last_emitted is not None:
+                                            last_emitted.wdl = last_wdl
+                                            if on_info is not None:
+                                                on_info(last_emitted)
+                                    else:
+                                        if last_wdl and not parsed.wdl:
+                                            parsed.wdl = last_wdl
+                                        last_emitted = parsed
+                                        if on_info is not None:
+                                            on_info(parsed)
+                            elif line.startswith("bestmove "):
+                                got_bestmove = True
+                                break
 
-                    while not self._analysis_stop.is_set():
-                        try:
-                            line = self._readline(0.25)
-                        except EngineTimeoutError:
-                            continue
-                        if not line:
-                            continue
-                        if line.startswith("info "):
-                            parsed = parse_info_line(
-                                line, engine_id=self.engine_id, slot=self.slot
-                            )
-                            if parsed is not None and on_info is not None:
-                                on_info(parsed)
-                        elif line.startswith("bestmove "):
-                            return
-
-                    if self.is_running():
-                        try:
-                            self._send("stop")
-                            deadline = time.perf_counter() + 3.0
-                            while time.perf_counter() < deadline:
-                                ln = self._readline(0.5)
-                                if ln.startswith("bestmove "):
-                                    break
-                        except Exception:
-                            pass
+                        if not got_bestmove and self.is_running():
+                            try:
+                                self._send_stop_once()
+                                deadline = time.perf_counter() + 3.0
+                                while time.perf_counter() < deadline:
+                                    rem = min(0.25, max(0.01, deadline - time.perf_counter()))
+                                    try:
+                                        ln = self._readline(rem)
+                                    except EngineTimeoutError:
+                                        continue
+                                    if ln.startswith("bestmove "):
+                                        got_bestmove = True
+                                        break
+                            except Exception:
+                                pass
+                    finally:
+                        self._infinite_active.clear()
             except Exception as exc:
                 self._record_debug("sys", f"TCI analyze_infinite ended: {exc}")
 
@@ -414,36 +542,77 @@ class TciDriver(EngineDriver):
         th = self._analysis_thread
         if self._searching.is_set():
             self._send_stop_best_effort()
-        if th is not None and th.is_alive():
-            self._send_stop_best_effort()
+        if th is not None and th is not threading.current_thread() and th.is_alive():
+            if self._infinite_active.is_set():
+                self._send_stop_once()
             th.join(timeout=5.0)
-        self._analysis_thread = None
+        if th is not threading.current_thread():
+            self._analysis_thread = None
 
     def send_raw(self, cmd: str) -> None:
+        cleaned = sanitize_protocol_command(cmd)
+        if not cleaned:
+            return
+        low = cleaned.lower()
+        if low == "stop":
+            self._analysis_stop.set()
+            self._send_stop_best_effort()
+            return
+        if self._analysis_thread is not None and self._analysis_thread.is_alive():
+            self.stop_search()
         with self._io_lock:
             if not self.is_running():
                 self.start()
-            self._send(cmd.strip())
+            self._send(cleaned)
+            if low == "isready":
+                stop_tokens: tuple[str, ...] = ("readyok",)
+                first_wait, idle_wait, max_wait = 2.0, 0.15, 2.5
+            elif low == "tci":
+                stop_tokens = ("tciok",)
+                first_wait, idle_wait, max_wait = 2.0, 0.15, 3.0
+            elif low.startswith("go "):
+                stop_tokens = ("bestmove ",)
+                first_wait, idle_wait, max_wait = 0.5, 0.15, 2.0
+            else:
+                stop_tokens = ()
+                first_wait, idle_wait, max_wait = 0.15, 0.08, 1.0
+            deadline = time.perf_counter() + max_wait
+            got_any = False
+            while time.perf_counter() < deadline and self.is_running():
+                rem = max(0.01, deadline - time.perf_counter())
+                wait_s = min(rem, idle_wait if got_any else first_wait)
+                try:
+                    ln = self._readline(wait_s)
+                except (EngineTimeoutError, EngineProcessError):
+                    break
+                got_any = True
+                if any(
+                    (ln == tok if not tok.endswith(" ") else ln.startswith(tok))
+                    for tok in stop_tokens
+                ):
+                    break
 
     def close(self) -> None:
         self.stop_search()
         self._searching.clear()
-        reader = self._stdout_reader
-        self._stdout_reader = None
-        if reader is not None:
-            reader.close()
-        proc = self._proc
-        self._proc = None
-        if proc is None:
-            return
-        try:
-            if proc.poll() is None and proc.stdin is not None:
+        self._infinite_active.clear()
+        with self._stdin_lock:
+            proc = self._proc
+            self._proc = None
+            if proc is not None and proc.poll() is None and proc.stdin is not None:
                 try:
                     self._record_debug("out", "quit")
                     proc.stdin.write("quit\n")
                     proc.stdin.flush()
                 except Exception:
                     pass
+        reader = self._stdout_reader
+        self._stdout_reader = None
+        if reader is not None:
+            reader.close()
+        if proc is None:
+            return
+        try:
             proc.wait(timeout=2.0)
         except Exception:
             try:
