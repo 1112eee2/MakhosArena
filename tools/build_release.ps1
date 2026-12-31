@@ -132,6 +132,10 @@ print(subsystem)
             $EngDst = Join-Path $StageDistDir "engines\freed-v3.1"
             New-Item -ItemType Directory -Force -Path $EngDst | Out-Null
             Copy-Item -Force -LiteralPath $FreedExe -Destination (Join-Path $EngDst "freed.exe")
+            $FreedLicense = Join-Path $FreedSrc "LICENSE"
+            if (Test-Path -LiteralPath $FreedLicense -PathType Leaf) {
+                Copy-Item -Force -LiteralPath $FreedLicense -Destination (Join-Path $EngDst "LICENSE")
+            }
             if (Test-Path -LiteralPath $TuneFile -PathType Leaf) {
                 Copy-Item -Force -LiteralPath $TuneFile -Destination (Join-Path $EngDst "freed.exe.tune")
             }

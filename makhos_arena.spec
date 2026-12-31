@@ -167,7 +167,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=str(ICON_PATH) if ICON_PATH.is_file() else None,
+    icon=str(ICON_PATH) if (sys.platform == "win32" and ICON_PATH.is_file()) else None,
 )
 
 coll = COLLECT(

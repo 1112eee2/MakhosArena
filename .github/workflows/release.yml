@@ -1,0 +1,285 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      freed_version:
+        description: "Freed release tag to bundle (e.g. v3.1.0)"
+        required: false
+        default: "v3.1.0"
+      freed_source:
+        description: "How to obtain Freed binary: auto (download release, fallback build), download, or build"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - download
+          - build
+      freed_ref:
+        description: "Git ref in 1112eee2/Freed used when building from source"
+        required: false
+        default: "main"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FREED_REPO: "1112eee2/Freed"
+  FREED_VERSION: ${{ inputs.freed_version || 'v3.1.0' }}
+  FREED_SOURCE: ${{ inputs.freed_source || 'auto' }}
+  FREED_REF: ${{ inputs.freed_ref || 'main' }}
+  # Pinned SHA-256 digests for Freed v3.1.0 release archives (verified when FREED_VERSION == v3.1.0)
+  FREED_SHA256_WIN_X64: "0cde5ba792b886bd88f0eef2554653c8df759e5aad8725b02c6009e31126fdfa"
+  FREED_SHA256_LINUX_X64: "66b12f4c230c006493e97ff03edd85073526fa4ca155f9dfa7a6f057fde9adf6"
+  FREED_SHA256_LINUX_ARM64: "811cce17107a3851f3b7fceffecef2e2064cdf45f1bf399d69fb0f437426c046"
+  FREED_SHA256_MACOS_ARM64: "526e4a6fca4eff6617862a9c072a0078d0d16f7932d4889787857231dbb08299"
+
+jobs:
+  build-windows-x64:
+    name: Build Windows x64 (Bundled Freed V3.1)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout MakhosArena
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install MakhosArena, dev deps, and PyInstaller
+        run: python -B -m pip install -e ".[dev]" pyinstaller
+
+      - name: Fetch or build standalone embedded Freed V3.1 (Windows x64)
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ver = $env:FREED_VERSION
+          $srcMode = $env:FREED_SOURCE
+          $stage = Join-Path $env:RUNNER_TEMP "freed_bundle"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          $gotBinary = $false
+
+          if ($srcMode -ne 'build') {
+            $url = "https://github.com/$($env:FREED_REPO)/releases/download/$ver/Freed-$ver-win-x64.zip"
+            $zip = Join-Path $env:RUNNER_TEMP "freed-win-x64.zip"
+            try {
+              Write-Host "Attempting download: $url"
+              Invoke-WebRequest -Uri $url -OutFile $zip
+              if ($ver -eq 'v3.1.0') {
+                $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+                if ($got -ne $env:FREED_SHA256_WIN_X64) {
+                  throw "Freed v3.1.0 win-x64 SHA-256 mismatch: $got"
+                }
+              }
+              $ext = Join-Path $env:RUNNER_TEMP "freed_ext"
+              Expand-Archive -LiteralPath $zip -DestinationPath $ext -Force
+              $exe = Get-ChildItem -Path $ext -Recurse -Filter "freed.exe" | Select-Object -First 1
+              $lic = Get-ChildItem -Path $ext -Recurse -Filter "LICENSE" | Select-Object -First 1
+              if (-not $exe) { throw "freed.exe not found inside archive" }
+              Copy-Item -Force $exe.FullName (Join-Path $stage "freed.exe")
+              if ($lic) { Copy-Item -Force $lic.FullName (Join-Path $stage "LICENSE") }
+              $gotBinary = $true
+              Write-Host "Downloaded prebuilt Freed $ver win-x64 cleanly."
+            } catch {
+              if ($srcMode -eq 'download') { throw }
+              Write-Warning "Prebuilt Freed download unavailable ($($_.Exception.Message)); falling back to building from source ($($env:FREED_REF))."
+            }
+          }
+
+          if (-not $gotBinary) {
+            $freedRepoDir = Join-Path $env:RUNNER_TEMP "freed_src"
+            git clone --depth 1 --branch $env:FREED_REF "https://github.com/$($env:FREED_REPO).git" $freedRepoDir
+            Push-Location $freedRepoDir
+            try {
+              $mk = Get-Content -Raw Makefile
+              $modelUrl = [regex]::Match($mk, '(?m)^MODEL_URL\s*\?=\s*(\S+)').Groups[1].Value
+              $modelSha = [regex]::Match($mk, '(?m)^MODEL_SHA256\s*:=\s*([0-9a-fA-F]{64})').Groups[1].Value.ToLowerInvariant()
+              Invoke-WebRequest -Uri $modelUrl -OutFile model.mknnue
+              $gotSha = (Get-FileHash -Algorithm SHA256 -LiteralPath model.mknnue).Hash.ToLowerInvariant()
+              if ($gotSha -ne $modelSha) { throw "model.mknnue SHA-256 mismatch: $gotSha" }
+              & .\build.ps1 -Arch x64 -OutputDir build\rel -Lto -Pgo -PgoModel model.mknnue -PgoDepth 12 -EmbedModel model.mknnue
+              Copy-Item -Force build\rel\freed.exe (Join-Path $stage "freed.exe")
+              Copy-Item -Force LICENSE (Join-Path $stage "LICENSE")
+            } finally {
+              Pop-Location
+            }
+          }
+
+          & (Join-Path $stage "freed.exe") --version
+
+      - name: Build MakhosArena Windows portable ZIP with bundled Freed V3.1
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $stage = Join-Path $env:RUNNER_TEMP "freed_bundle"
+          & .\tools\build_release.ps1 -BundleFreedDir $stage
+          $zip = Get-ChildItem release\MakhosArena-v*-win-x64.zip | Select-Object -First 1
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip.FullName).Hash.ToLowerInvariant()
+          "$hash  $($zip.Name)" | Set-Content -Encoding utf8NoBOM -LiteralPath "release\SHA256SUMS-win-x64.txt"
+
+      - name: Upload Windows x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: makhos-arena-win-x64
+          path: |
+            release/MakhosArena-v*-win-x64.zip
+            release/SHA256SUMS-win-x64.txt
+          if-no-files-found: error
+
+  build-unix:
+    name: Build ${{ matrix.platform }} (Bundled Freed V3.1)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x64
+            freed_sha: "66b12f4c230c006493e97ff03edd85073526fa4ca155f9dfa7a6f057fde9adf6"
+          - os: ubuntu-24.04-arm
+            platform: linux-arm64
+            freed_sha: "811cce17107a3851f3b7fceffecef2e2064cdf45f1bf399d69fb0f437426c046"
+          - os: macos-latest
+            platform: macos-arm64
+            freed_sha: "526e4a6fca4eff6617862a9c072a0078d0d16f7932d4889787857231dbb08299"
+    steps:
+      - name: Checkout MakhosArena
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Linux headless Qt6 + build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgl1 libxkbcommon0 libegl1 libdbus-1-3 libfontconfig1 curl
+
+      - name: Install MakhosArena, dev deps, and PyInstaller
+        run: python3 -B -m pip install -e ".[dev]" pyinstaller
+
+      - name: Fetch or build standalone embedded Freed V3.1 (${{ matrix.platform }})
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          EXPECTED_SHA: ${{ matrix.freed_sha }}
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/freed_bundle"
+          mkdir -p "$stage"
+          got_bin=0
+
+          if [[ "$FREED_SOURCE" != "build" ]]; then
+            url="https://github.com/${FREED_REPO}/releases/download/${FREED_VERSION}/Freed-${FREED_VERSION}-${PLATFORM}.tar.gz"
+            arc="$RUNNER_TEMP/freed-${PLATFORM}.tar.gz"
+            echo "Attempting download: $url"
+            if curl -fsSL --proto '=https' --proto-redir '=https' "$url" -o "$arc"; then
+              if [[ "$FREED_VERSION" == "v3.1.0" ]]; then
+                if [[ "$RUNNER_OS" == Linux ]]; then
+                  got=$(sha256sum "$arc" | awk '{print $1}')
+                else
+                  got=$(shasum -a 256 "$arc" | awk '{print $1}')
+                fi
+                [[ "$got" == "$EXPECTED_SHA" ]] || { echo "Freed SHA-256 mismatch: $got != $EXPECTED_SHA"; exit 1; }
+              fi
+              ext="$RUNNER_TEMP/freed_ext"
+              rm -rf "$ext" && mkdir -p "$ext"
+              tar -xzf "$arc" -C "$ext"
+              bin_path=$(find "$ext" -type f -name freed | head -n 1)
+              lic_path=$(find "$ext" -type f -name LICENSE | head -n 1 || true)
+              [[ -n "$bin_path" ]] || { echo "freed binary not found inside $arc"; exit 1; }
+              cp "$bin_path" "$stage/freed"
+              chmod +x "$stage/freed"
+              if [[ -n "$lic_path" ]]; then cp "$lic_path" "$stage/LICENSE"; fi
+              got_bin=1
+              echo "Downloaded prebuilt Freed ${FREED_VERSION} (${PLATFORM}) cleanly."
+            else
+              if [[ "$FREED_SOURCE" == "download" ]]; then
+                echo "ERROR: failed to download $url"; exit 1
+              fi
+              echo "::warning::Prebuilt Freed ${FREED_VERSION} (${PLATFORM}) not published yet; building from source (${FREED_REF})."
+            fi
+          fi
+
+          if [[ "$got_bin" -eq 0 ]]; then
+            if [[ "$RUNNER_OS" == Linux ]]; then
+              sudo apt-get install -y --no-install-recommends clang libclang-rt-dev lld llvm make
+            fi
+            freed_src="$RUNNER_TEMP/freed_src"
+            rm -rf "$freed_src"
+            git clone --depth 1 --branch "$FREED_REF" "https://github.com/${FREED_REPO}.git" "$freed_src"
+            pushd "$freed_src"
+            make net
+            ldflags=""
+            if [[ "$RUNNER_OS" == Linux ]]; then ldflags="-static"; fi
+            make profile-build CC=clang STANDALONE_NNUE=1 PGO_MODEL=model.mknnue PGO_DEPTH=12 \
+              EMBED_MODEL=model.mknnue EXTRA_LDFLAGS="$ldflags" BUILD_DIR=build/rel
+            cp build/rel/freed "$stage/freed"
+            cp LICENSE "$stage/LICENSE"
+            chmod +x "$stage/freed"
+            popd
+          fi
+
+          "$stage/freed" --version
+          "$stage/freed" perft 8 | grep -Fx "depth 8: 14533014"
+
+      - name: Build & smoke-test MakhosArena (${{ matrix.platform }}) with bundled Freed V3.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          COPYFILE_DISABLE=1 python3 -B tools/build_release_unix.py \
+            --platform "${{ matrix.platform }}" \
+            --bundle-freed-dir "$RUNNER_TEMP/freed_bundle" \
+            --output-dir release
+
+      - name: Upload ${{ matrix.platform }} artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: makhos-arena-${{ matrix.platform }}
+          path: |
+            release/MakhosArena-v*-${{ matrix.platform }}.tar.gz
+            release/SHA256SUMS-${{ matrix.platform }}.txt
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish Draft GitHub Release
+    needs:
+      - build-windows-x64
+      - build-unix
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Verify combined checksums and create draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cat dist/SHA256SUMS-*.txt | tr -d '\r' | sort -k2 > dist/SHA256SUMS.txt
+          [[ "$(wc -l < dist/SHA256SUMS.txt)" -eq 4 ]]
+          (cd dist && sha256sum --check --strict SHA256SUMS.txt)
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --draft \
+            --generate-notes \
+            --title "MakhosArena ${GITHUB_REF_NAME} (Bundled Freed V3.1.0)"
